@@ -533,7 +533,7 @@ TEST_P(HFFixtureFit, Fit)
    std::unique_ptr<RooAbsReal> nll{
       simPdf->createNLL(*data, evalBackend, GlobalObservables(*mc->GetGlobalObservables()))};
    RooMinimizer::Config cfg;
-   if (evalBackend == RooFit::EvalBackend::Codegen()) {
+   if (evalBackend.value() == RooFit::EvalBackend::Value::Codegen) {
       // Make sure we use both analytical gradient and Hessian
       static_cast<RooFit::Experimental::RooEvaluatorWrapper &>(*nll).generateGradient();
       static_cast<RooFit::Experimental::RooEvaluatorWrapper &>(*nll).generateHessian();
