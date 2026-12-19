@@ -14,6 +14,8 @@
  * listed in LICENSE (http://roofit.sourceforge.net/license.txt)             *
  *****************************************************************************/
 
+#include <Math/ProbFuncMathCore.h>
+#include <RooAbsBinning.h>
 #include <RooDataHist.h>
 #include <RooFitResult.h>
 #include <RooGaussian.h>
@@ -24,6 +26,8 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <cmath>
+#include <memory>
 
 class MyTimer {
 public:
@@ -94,45 +98,34 @@ TEST_P(GaussBinnedFit, BatchFit)
    EXPECT_NEAR(s.getVal(), 1.5, s.getError());
 }
 
-/// Test binned fit with a lot of bins. Because of ROOT-3874, it unfortunately
-/// has a biased sigma parameter.
-TEST_P(GaussBinnedFit, BatchFitFineBinsBiased)
+TEST_P(GaussBinnedFit, BatchFitFineBins)
 {
    using namespace RooFit;
+   constexpr double mean = 1.;
+   constexpr double sigma = 4.;
+   constexpr double events = 20000.;
    x.setBins(1000);
-   s.setVal(4.);
-   std::unique_ptr<RooDataHist> dataHist(gaus.generateBinned(x, 20000));
 
-   const auto evalBackend = GetParam();
+   // Use exact bin probabilities for the truncated Gaussian, independent of
+   // the bin-centre approximation in the fit and of random fluctuations.
+   RooDataHist data("data", "", RooArgList{x});
+   auto cdf = [](double edge) { return ROOT::Math::normal_cdf(edge, sigma, mean); };
+   const double norm = cdf(x.getMax()) - cdf(x.getMin());
+   const auto &bins = x.getBinning();
+   for (int i = 0; i < data.numEntries(); ++i) {
+      const double weight = events * (cdf(bins.binHigh(i)) - cdf(bins.binLow(i))) / norm;
+      data.set(i, weight, std::sqrt(weight));
+   }
+
    m.setVal(-1.);
    s.setVal(3.);
-   MyTimer timer(evalBackend == EvalBackend::Value::Cpu ? "BatchFineBinned" : "ScalarFineBinned");
-   gaus.fitTo(*dataHist, EvalBackend(evalBackend), PrintLevel(-1));
-   timer.interval();
-   std::cout << timer << std::endl;
-   EXPECT_NEAR(m.getVal(), 1., m.getError());
-   EXPECT_NEAR(s.getVal(), 3.95, s.getError())
-      << "It is known that binned fits with strong curvatures are biased.\n"
-      << "If this fails, the bias was fixed. Enable the test below, and delete this one.";
-}
-
-/// Enable instead of BatchFitFineBinsBiased once ROOT-3874 is fixed.
-TEST_P(GaussBinnedFit, DISABLED_BatchFitFineBins)
-{
-   using namespace RooFit;
-   x.setBins(1000);
-   s.setVal(4.);
-   std::unique_ptr<RooDataHist> dataHist(gaus.generateBinned(x, 20000));
-
-   const auto evalBackend = GetParam();
-   m.setVal(-1.);
-   s.setVal(3.);
-   MyTimer timer(evalBackend == EvalBackend::Value::Cpu ? "BatchFineBinned" : "ScalarFineBinned");
-   gaus.fitTo(*dataHist, EvalBackend(evalBackend), PrintLevel(-1));
-   timer.interval();
-   std::cout << timer << std::endl;
-   EXPECT_NEAR(m.getVal(), 1., m.getError());
-   EXPECT_NEAR(s.getVal(), 4., s.getError());
+   std::unique_ptr<RooFitResult> fit{
+      gaus.fitTo(data, EvalBackend(GetParam()), Save(), PrintLevel(-1), SumW2Error(false))};
+   ASSERT_TRUE(fit);
+   ASSERT_EQ(fit->status(), 0);
+   EXPECT_EQ(fit->covQual(), 3);
+   EXPECT_NEAR(m.getVal(), mean, 0.01 * m.getError());
+   EXPECT_NEAR(s.getVal(), sigma, 0.01 * s.getError());
 }
 
 INSTANTIATE_TEST_SUITE_P(RunFits, GaussBinnedFit, testing::Values(RooFit::EvalBackend::Value::Cpu));
