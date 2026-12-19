@@ -22,13 +22,14 @@
 #include <RooWorkspace.h>
 
 #include <TFile.h>
-#include <TH1F.h>
 #include <TMath.h>
 #include <TROOT.h>
 #include <TString.h>
 #include <TSystem.h>
 
+#include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <iostream>
 #include <cstdio>
 
@@ -392,42 +393,37 @@ private:
       }
 
       std::unique_ptr<RooDataSet> pSamplingPoints{rPDF1.generate(rAllObservables, NumEvents(iSamplingPoints))};
-      TH1F *h_diff = new TH1F("h_diff", "relative difference between both PDF;#Delta;Points / 1e-4", 200, -0.01, 0.01);
-
-      float fPDF1value;
-      float fPDF2value;
-      for (Int_t i = 0; i < pSamplingPoints->numEntries(); ++i) {
-         pVars1->assign(*pSamplingPoints->get(i));
-         pVars2->assign(*pSamplingPoints->get(i));
-
-         fPDF1value = rPDF1.getVal();
-         fPDF2value = rPDF2.getVal();
-
-         float diff = (fPDF1value - fPDF2value);
-         if (fPDF1value != 0.f)
-            diff /= fPDF1value; // Protect against NaN
-         h_diff->Fill(diff);
-      }
-
-      bool bResult = true;
-
-      // no deviations > 1%
-      if ((h_diff->GetBinContent(0) > 0) || (h_diff->GetBinContent(h_diff->GetNbinsX()) > 0)) {
-         Warning("ComparePDF", "PDFs deviate more than 1%% for individual parameter point(s)");
-         bResult = false;
-      }
-
-      // mean deviation < 0.1%
-      if (h_diff->GetMean() > 1e-3) {
-         Warning("ComparePDF", "PDFs deviate on average more than 0.1%%");
-         bResult = false;
-      }
-
-      // clean up
-      delete h_diff;
-
-      if (!bResult)
+      if (!pSamplingPoints || pSamplingPoints->numEntries() != iSamplingPoints) {
+         Warning("ComparePDF", "Failed to generate %d comparison points", iSamplingPoints);
          return false;
+      }
+
+      double sumRelativeDiff = 0.;
+      for (int i = 0; i < iSamplingPoints; ++i) {
+         const auto &point = *pSamplingPoints->get(i);
+         pVars1->assign(point);
+         pVars2->assign(point);
+
+         // Joint densities can be much smaller than the smallest positive float.
+         const double a = rPDF1.getVal();
+         const double b = rPDF2.getVal();
+         if (!std::isfinite(a) || !std::isfinite(b) || a < 0. || b < 0.) {
+            Warning("ComparePDF", "Invalid PDF values at point %d: %g and %g", i, a, b);
+            return false;
+         }
+         const double diff = a == b ? 0. : std::abs(a - b) / std::max(a, b);
+         if (diff > 0.01) {
+            Warning("ComparePDF", "PDFs differ by more than 1%% at point %d: %g and %g", i, a, b);
+            return false;
+         }
+         sumRelativeDiff += diff;
+      }
+
+      const double meanRelativeDiff = sumRelativeDiff / iSamplingPoints;
+      if (meanRelativeDiff > 1.e-3) {
+         Warning("ComparePDF", "Mean absolute relative difference %g exceeds 0.1%%", meanRelativeDiff);
+         return false;
+      }
 
       // check fit result to test data
       pVars1->assign(*pVars2);
