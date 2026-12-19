@@ -31,9 +31,6 @@
 #include "RooFit/MultiProcess/Config.h"
 
 // for MinuitFcnGrad test:
-#include "RooFit/ModelConfig.h"
-#include "TFile.h"
-#include "RooRealSumPdf.h"
 #include "../../src/RooMinimizerFcn.h"
 #include "../../src/TestStatistics/MinuitFcnGrad.h"
 // end for MinuitFcnGrad test
@@ -43,6 +40,7 @@
 #include "TH1D.h"
 #include "Math/Minimizer.h"
 
+#include <cmath>
 #include <stdexcept> // runtime_error
 
 #include "../gtest_wrapper.h"
@@ -908,69 +906,60 @@ INSTANTIATE_TEST_SUITE_P(LikelihoodGradientJob, LikelihoodGradientJobBinnedError
                             return ss.str();
                          });
 
-TEST(MinuitFcnGrad, DISABLED_CompareToRooMinimizerFcn)
+TEST(MinuitFcnGrad, CompareToRooMinimizerFcn)
 {
-   const char *fname = "/Users/pbos/projects/roofit-ssi/benchmark_roofit/data/workspaces/HZy_split.root";
-   const char *dataset_name = "combData";
+   auto workspace = makeSimBinnedConstrainedWorkspace();
+   workspace->pdf("model_phys_A")->setAttribute("BinnedLikelihood");
+   workspace->pdf("model_phys_B")->setAttribute("BinnedLikelihood");
+   // Keep the parameters and caches of the two evaluators independent.
+   RooWorkspace modularWorkspace{*workspace};
 
-   TFile *f = TFile::Open(fname);
+   auto makeNLL = [](RooWorkspace &ws, bool modular) {
+      RooArgSet globals{*ws.var("alpha_bkg_obs_A"), *ws.var("alpha_bkg_obs_B")};
+      RooArgSet nuisances{*ws.var("alpha_bkg_A"), *ws.var("alpha_bkg_B")};
+      return std::unique_ptr<RooAbsReal>{ws.pdf("model")->createNLL(*ws.data("data"), RooFit::Constrain(nuisances),
+                                                                    RooFit::GlobalObservables(globals),
+                                                                    RooFit::ModularL(modular))};
+   };
+   auto nll = makeNLL(*workspace, false);
+   auto modularNll = makeNLL(modularWorkspace, true);
+   const double nominal = nll->getVal();
+   EXPECT_DOUBLE_EQ(modularNll->getVal(), nominal);
 
-   RooWorkspace *w = (RooWorkspace *)f->Get("combWS");
-
-   // Fixes for known features, binned likelihood optimization
-   for (RooAbsArg *arg : w->components()) {
-      if (arg->IsA() == RooRealSumPdf::Class()) {
-         arg->setAttribute("BinnedLikelihood");
-         std::cout << "Activating binned likelihood attribute for " << arg->GetName() << std::endl;
-      }
-   }
-
-   RooAbsData *data = w->data(dataset_name);
-   auto mc = dynamic_cast<RooFit::ModelConfig *>(w->genobj("ModelConfig"));
-   auto global_observables = mc->GetGlobalObservables();
-   auto nuisance_parameters = mc->GetNuisanceParameters();
-   auto pdf = w->pdf(mc->GetPdf()->GetName());
-
-   std::unique_ptr<RooAbsReal> nll_modularL{pdf->createNLL(*data, RooFit::Constrain(*nuisance_parameters),
-                                                           RooFit::GlobalObservables(*global_observables),
-                                                           RooFit::ModularL(true))};
-
-   std::unique_ptr<RooAbsReal> nll_vanilla{pdf->createNLL(*data, RooFit::Constrain(*nuisance_parameters),
-                                                          RooFit::GlobalObservables(*global_observables)
-                                                          /*, RooFit::Offset(true)*/)};
-
-   double vanilla_val = nll_vanilla->getVal();
-   double modular_val = nll_modularL->getVal();
-
-   // sanity check
-   EXPECT_EQ(modular_val, vanilla_val);
-
-   // set up minimizers
-   RooMinimizer m_vanilla(*nll_vanilla);
-   // we want to split only over components so we can test component-offsets
-   RFMP::Config::LikelihoodJob::defaultNEventTasks = 1; // just one events task (i.e. don't split over events)
-   RFMP::Config::LikelihoodJob::defaultNComponentTasks =
-      1000000; // assuming components < 1000000: each component = 1 separate task
+   RooMinimizer minimizer(*nll);
    RooMinimizer::Config cfg;
    cfg.parallelize = 1;
    cfg.enableParallelDescent = false;
    cfg.enableParallelGradient = true;
-   RooMinimizer m_modularL(*nll_modularL, cfg);
+   RooMinimizer modularMinimizer(*modularNll, cfg);
 
-   // now use these minimizers to build the corresponding external RooAbsMinimizerFcns
-   auto nll_real = dynamic_cast<RFTS::RooRealL *>(nll_modularL.get());
-   RFTS::MinuitFcnGrad modularL_fcn(nll_real->getRooAbsL(), &m_modularL, m_modularL.fitter()->Config().ParamsSettings(),
-                                    cfg.enableParallelDescent ? RFTS::LikelihoodMode::multiprocess
-                                                              : RFTS::LikelihoodMode::serial,
-                                    RFTS::LikelihoodGradientMode::multiprocess);
-   RooMinimizerFcn vanilla_fcn(nll_vanilla.get(), &m_vanilla);
+   auto *real = dynamic_cast<RFTS::RooRealL *>(modularNll.get());
+   ASSERT_NE(real, nullptr);
+   RFTS::MinuitFcnGrad modularFcn(real->getRooAbsL(), &modularMinimizer,
+                                  modularMinimizer.fitter()->Config().ParamsSettings(), RFTS::LikelihoodMode::serial,
+                                  RFTS::LikelihoodGradientMode::multiprocess);
+   RooMinimizerFcn fcn(nll.get(), &minimizer);
 
-   EXPECT_EQ(vanilla_fcn(getParamVals(vanilla_fcn).data()), modularL_fcn(getParamVals(modularL_fcn).data()));
-   // let's also check with absolutely certain same parameter values, both of them
-   EXPECT_EQ(vanilla_fcn(getParamVals(vanilla_fcn).data()), modularL_fcn(getParamVals(vanilla_fcn).data()));
-   EXPECT_EQ(vanilla_fcn(getParamVals(modularL_fcn).data()), modularL_fcn(getParamVals(modularL_fcn).data()));
+   const auto start = getParamVals(fcn);
+   ASSERT_EQ(start.size(), 3u);
+   ASSERT_EQ(start, getParamVals(modularFcn));
+   for (unsigned int i = 0; i < start.size(); ++i)
+      ASSERT_STREQ(fcn.floatableParam(i).GetName(), modularFcn.floatableParam(i).GetName());
 
-   // reset static variables to automatic
-   RFMP::Config::LikelihoodJob::defaultNEventTasks = RFMP::Config::LikelihoodJob::automaticNEventTasks;
-   RFMP::Config::LikelihoodJob::defaultNComponentTasks = RFMP::Config::LikelihoodJob::automaticNComponentTasks;
+   auto compare = [&](const std::vector<double> &point) {
+      const double value = fcn(point.data());
+      const double modularValue = modularFcn(point.data());
+      EXPECT_TRUE(std::isfinite(value));
+      EXPECT_TRUE(std::isfinite(modularValue));
+      EXPECT_DOUBLE_EQ(value, modularValue);
+      return value;
+   };
+   EXPECT_DOUBLE_EQ(compare(start), nominal);
+   for (unsigned int i = 0; i < start.size(); ++i) {
+      SCOPED_TRACE(fcn.floatableParam(i).GetName());
+      auto point = start;
+      point[i] += 0.25;
+      EXPECT_NE(compare(point), nominal);
+      EXPECT_DOUBLE_EQ(compare(start), nominal);
+   }
 }
