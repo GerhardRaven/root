@@ -76,6 +76,8 @@ public:
   void setAllowComponentSelection(bool allow);
   bool getAllowComponentSelection() const;
 
+  void ioStreamerPass2() override;
+
   std::unique_ptr<RooAbsArg> compileForNormSet(RooArgSet const &normSet, RooFit::Detail::CompileContext & ctx) const override;
 
   inline RooArgSet const* funcNormSet() const { return _funcNormSet.get(); }

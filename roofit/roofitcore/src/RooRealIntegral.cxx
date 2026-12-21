@@ -42,6 +42,8 @@ integration is performed in the various implementations of the RooAbsIntegrator 
 
 #include <iostream>
 #include <memory>
+#include <stdexcept>
+#include <string>
 #include <unordered_map>
 
 namespace {
@@ -774,6 +776,22 @@ RooRealIntegral::RooRealIntegral(const RooRealIntegral &other, const char *name)
 
 RooRealIntegral::~RooRealIntegral()
 {
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Analytical codes can index a transient registry in the integrand (e.g.
+/// RooAbsAnaConvPdf). Request a fresh code once the workspace graph is restored.
+void RooRealIntegral::ioStreamerPass2()
+{
+   RooAbsReal::ioStreamerPass2();
+   if (_mode == 0)
+      return;
+
+   RooArgSet requested{_anaList};
+   RooArgSet accepted;
+   _mode = _function->getAnalyticalIntegralWN(requested, accepted, _funcNormSet.get(), intRange());
+   if (_mode == 0 || !accepted.equals(_anaList))
+      throw std::runtime_error(std::string("Cannot restore analytical integral ") + GetName());
 }
 
 ////////////////////////////////////////////////////////////////////////////////

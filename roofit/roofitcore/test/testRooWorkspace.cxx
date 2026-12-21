@@ -7,6 +7,7 @@
 #include <RooArgList.h>
 #include <RooBreitWigner.h>
 #include <RooConstVar.h>
+#include <RooDecay.h>
 #include <RooExponential.h>
 #include <RooFFTConvPdf.h>
 #include <RooFit/ModelConfig.h>
@@ -18,13 +19,51 @@
 #include <RooProdPdf.h>
 #include <RooProduct.h>
 #include <RooRealVar.h>
+#include <RooTruthModel.h>
 #include <RooWorkspace.h>
 
 #include <ROOT/StringUtils.hxx>
 #include <TFile.h>
+#include <TMemFile.h>
 #include <TSystem.h>
 
 #include <gtest/gtest.h>
+
+#include <cmath>
+
+// A RooDecay integration code indexes a transient registry. Its value before
+// writing must not determine which integral is evaluated after reading (#24777).
+TEST(RooWorkspace, DecayIntegralReadback)
+{
+   RooRealVar t{"t", "t", 1., 0., 6.};
+   t.setRange("early", 0.5, 2.);
+   t.setRange("late", 2., 6.);
+   RooRealVar tau{"tau", "tau", 1.5, 1., 3.};
+   RooTruthModel truth{"truth", "truth", t};
+   RooDecay decay{"decay", "decay", t, tau, truth, RooDecay::SingleSided};
+   RooArgSet obs{t};
+   std::unique_ptr<RooAbsReal> raw{decay.createIntegral(obs, RooFit::Range("early"))};
+   std::unique_ptr<RooAbsReal> fraction{decay.createIntegral(obs, RooFit::NormSet(obs), RooFit::Range("late"))};
+   raw->SetName("raw");
+   fraction->SetName("fraction");
+
+   RooWorkspace ws{"ws"};
+   // Import in the opposite order to registration.
+   ASSERT_FALSE(ws.import(*fraction));
+   ASSERT_FALSE(ws.import(*raw, RooFit::RecycleConflictNodes()));
+   TMemFile file{"integrals.root", "RECREATE"};
+   file.WriteObject(&ws, "ws");
+   std::unique_ptr<RooWorkspace> restored{file.Get<RooWorkspace>("ws")};
+   ASSERT_TRUE(restored);
+   for (double lifetime : {1.5, 2.}) {
+      restored->var("tau")->setVal(lifetime);
+      auto area = [lifetime](double a, double b) {
+         return lifetime * (std::exp(-a / lifetime) - std::exp(-b / lifetime));
+      };
+      EXPECT_NEAR(restored->function("fraction")->getVal(), area(2., 6.) / area(0., 6.), 1.e-12);
+      EXPECT_NEAR(restored->function("raw")->getVal(), area(0.5, 2.), 1.e-12);
+   }
+}
 
 /// ROOT-9777, cloning a RooWorkspace. The ModelConfig did not get updated
 /// when a workspace was cloned, and was hence pointing to a non-existing workspace.
