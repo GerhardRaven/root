@@ -2,8 +2,10 @@
 // Authors: Jonas Rembser, CERN  08/2022
 
 #include <RooArgSet.h>
+#include <RooBinning.h>
 #include <RooConstVar.h>
 #include <RooDataSet.h>
+#include <RooGlobalFunc.h>
 #include <RooRandom.h>
 #include <RooRealVar.h>
 #include <RooStats/HistFactory/ParamHistFunc.h>
@@ -14,6 +16,86 @@
 
 #include <gtest/gtest.h>
 #include <array>
+#include <memory>
+
+TEST(ParamHistFunc, NamedRange)
+{
+   double edges[] = {0., 1., 3., 6.};
+   RooRealVar x{"x", "x", 0., 6.};
+   x.setBinning(RooBinning(3, edges));
+   x.setRange("window", 0.5, 4.);
+   RooRealVar middle{"middle", "middle", 0.15, 0., 1.};
+   ParamHistFunc f{"f", "f", {x}, RooArgList(0.2, middle, 1. / 6.)};
+
+   std::unique_ptr<RooAbsReal> full{f.createIntegral(x)};
+   std::unique_ptr<RooAbsReal> window{f.createIntegral(x, RooFit::Range("window"))};
+   EXPECT_DOUBLE_EQ(full->getVal(), 1.);
+   EXPECT_DOUBLE_EQ(window->getVal(), 17. / 30.);
+   middle.setVal(0.25);
+   EXPECT_DOUBLE_EQ(window->getVal(), 23. / 30.);
+}
+
+TEST(ParamHistFunc, UnequalBinVolumes)
+{
+   double xEdges[] = {0., 1., 3.};
+   double yEdges[] = {0., 3., 7.};
+   RooRealVar x{"x", "x", 0., 3.};
+   RooRealVar y{"y", "y", 0., 7.};
+   x.setBinning(RooBinning(2, xEdges));
+   y.setBinning(RooBinning(2, yEdges));
+   ParamHistFunc f{"f", "f", {x, y}, RooArgList(1., 2., 4., 8.)};
+
+   std::unique_ptr<RooAbsReal> projection{f.createIntegral(x)};
+   y.setVal(1.);
+   EXPECT_DOUBLE_EQ(projection->getVal(), 5.);
+   y.setVal(5.);
+   EXPECT_DOUBLE_EQ(projection->getVal(), 20.);
+   std::unique_ptr<RooAbsReal> full{f.createIntegral({x, y})};
+   EXPECT_DOUBLE_EQ(full->getVal(), 3. * 5. + 4. * 20.);
+}
+
+TEST(ParamHistFunc, PartialIntegrals)
+{
+   // Separable bin heights let us compute each projection as a product of 1D integrals.
+   RooRealVar x{"x", "x", 0., 2.};
+   RooRealVar y{"y", "y", 0., 4.};
+   RooRealVar z{"z", "z", 0., 3.};
+   x.setBins(2);
+   y.setBins(2);
+   z.setBins(3);
+   x.setRange("window", 0.5, 2.);
+   y.setRange("window", 0., 2.);
+   z.setRange("window", 1.5, 2.5);
+   RooArgList params;
+   for (double hz : {1., 3., 5.})
+      for (double hy : {1., 7.})
+         for (double hx : {1., 2.})
+            params.add(RooFit::RooConst(hx * hy * hz));
+   RooArgList axes{x, y, z};
+   ParamHistFunc f{"f", "f", axes, params};
+
+   for (int mask = 1; mask < 8; ++mask) {
+      RooArgSet integrate;
+      for (int i = 0; i < 3; ++i)
+         if (mask & (1 << i))
+            integrate.add(axes[i]);
+      RooArgSet analytical;
+      ASSERT_NE(f.getAnalyticalIntegralWN(integrate, analytical, nullptr, "window"), 0);
+      EXPECT_TRUE(analytical.equals(integrate));
+      std::unique_ptr<RooAbsReal> full{f.createIntegral(integrate)};
+      std::unique_ptr<RooAbsReal> window{f.createIntegral(integrate, RooFit::Range("window"))};
+      for (bool last : {false, true}) {
+         x.setVal(last ? 1.5 : 0.5);
+         y.setVal(last ? 3. : 1.);
+         z.setVal(last ? 2.75 : 0.25);
+         const double hx = last ? 2. : 1.;
+         const double hy = last ? 7. : 1.;
+         const double hz = last ? 5. : 1.;
+         EXPECT_DOUBLE_EQ(full->getVal(), (mask & 1 ? 3. : hx) * (mask & 2 ? 16. : hy) * (mask & 4 ? 9. : hz));
+         EXPECT_DOUBLE_EQ(window->getVal(), (mask & 1 ? 2.5 : hx) * (mask & 2 ? 2. : hy) * (mask & 4 ? 4. : hz));
+      }
+   }
+}
 
 /// Validate the ParamHistFunc in the n-dimensional case, comparing both the
 /// BatchMode and the old implementation results to a manually-compute

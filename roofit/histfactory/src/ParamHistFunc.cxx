@@ -49,6 +49,7 @@
 
 #include "TH1.h"
 
+#include <algorithm>
 #include <array>
 #include <sstream>
 #include <stdexcept>
@@ -587,67 +588,59 @@ void ParamHistFunc::doEval(RooFit::EvalContext & ctx) const
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Advertise that all integrals can be handled internally.
-
-Int_t ParamHistFunc::getAnalyticalIntegralWN(RooArgSet& allVars, RooArgSet& analVars,
-                    const RooArgSet* normSet,
-                    const char* /*rangeName*/) const
+/// Encode the integrated axes in a bit mask. Other axes select a slice.
+Int_t ParamHistFunc::getAnalyticalIntegralWN(RooArgSet &allVars, RooArgSet &analVars, const RooArgSet *,
+                                             const char *) const
 {
-  // Handle trivial no-integration scenario
-  if (allVars.empty()) return 0 ;
-  if (_forceNumInt) return 0 ;
+   if (_forceNumInt || _dataVars.size() > 3)
+      return 0;
 
-
-  // Select subset of allVars that are actual dependents
-  analVars.add(allVars) ;
-
-  // Check if this configuration was created before
-  Int_t sterileIdx(-1) ;
-  CacheElem* cache = static_cast<CacheElem*>(_normIntMgr.getObj(normSet,&analVars,&sterileIdx,(const char*)nullptr)) ;
-  if (cache) {
-    return _normIntMgr.lastIndex()+1 ;
-  }
-
-  // Create new cache element
-  cache = new CacheElem ;
-
-  // Store cache element
-  Int_t code = _normIntMgr.setObj(normSet,&analVars,cache,nullptr) ;
-
-  return code+1 ;
-
+   int code = 0;
+   for (std::size_t i = 0; i < _dataVars.size(); ++i) {
+      auto &axis = _dataVars[i];
+      if (!allVars.contains(axis))
+         continue;
+      // Formula-valued heights must be constant along the integration axis.
+      if (std::any_of(_paramSet.begin(), _paramSet.end(), [&](auto *param) { return param->dependsOn(axis); }))
+         continue;
+      analVars.add(axis);
+      code |= 1 << i;
+   }
+   return code;
 }
-
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Implement analytical integrations by doing appropriate weighting from  component integrals
-/// functions to integrators of components
-
-double ParamHistFunc::analyticalIntegralWN(Int_t /*code*/, const RooArgSet* /*normSet2*/,
-                    const char* /*rangeName*/) const
+/// Integrate the piecewise constant heights over the requested slice and range.
+double ParamHistFunc::analyticalIntegralWN(Int_t code, const RooArgSet *normSet, const char *rangeName) const
 {
-  double value(0) ;
+   if (code == 0)
+      return getVal(normSet);
 
-  // Simply loop over bins,
-  // get the height, and
-  // multiply by the bind width
-  auto binVolumes = _dataSet.binVolumes(0, _dataSet.numEntries());
+   // Visit the last axis first: the first axis varies fastest in _paramSet
+   // (TH1 order), unlike the bin volumes stored by RooDataHist.
+   auto const &binnings = _dataSet.getBinnings();
+   auto integrate = [&](auto &self, int axis, int index) -> double {
+      if (axis < 0)
+         return static_cast<RooAbsReal const &>(_paramSet[index]).getVal();
 
-  for (unsigned int i=0; i < _paramSet.size(); ++i) {
-    const auto& param = static_cast<const RooAbsReal&>(_paramSet[i]);
+      auto const &var = static_cast<RooRealVar const &>(_dataVars[axis]);
+      auto const &bins = *binnings[axis];
+      const int offset = index * bins.numBins();
+      if (!(code & (1 << axis)))
+         return self(self, axis - 1, offset + bins.binNumber(var.getVal()));
 
-    // Get the gamma's value
-    const double paramVal = param.getVal();
-
-    // Finally, get the subtotal
-    value += paramVal * binVolumes[i];
-  }
-
-  return value;
-
+      const double low = var.getMin(rangeName);
+      const double high = var.getMax(rangeName);
+      double sum = 0.;
+      for (int i = 0; i < bins.numBins(); ++i) {
+         const double width = std::min(high, bins.binHigh(i)) - std::max(low, bins.binLow(i));
+         if (width > 0.)
+            sum += width * self(self, axis - 1, offset + i);
+      }
+      return sum;
+   };
+   return integrate(integrate, static_cast<int>(_dataVars.size()) - 1, 0);
 }
-
-
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Return sampling hint for making curves of (projections) of this function
