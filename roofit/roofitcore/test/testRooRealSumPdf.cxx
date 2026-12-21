@@ -2,6 +2,7 @@
 // Authors: Jonas Rembser, CERN 09/2026
 
 #include <RooAddPdf.h>
+#include <RooCategory.h>
 #include <RooDataSet.h>
 #include <RooFitResult.h>
 #include <RooFormulaVar.h>
@@ -16,6 +17,35 @@
 
 #include <cmath>
 #include <memory>
+
+TEST(RooRealSumPdf, ConditionalCategoryNormalization)
+{
+   RooCategory x{"x", "x", {{"zero", 0}, {"one", 1}}};
+   RooCategory y{"y", "y", {{"zero", 0}, {"one", 1}}};
+   RooRealVar a{"a", "a", 0.5, 0., 1.};
+   RooFormulaVar f{"f", "1+@0", {x}};
+   RooFormulaVar g{"g", "@1*(2-@0)", {x, y}};
+   RooRealSumPdf pdf{"pdf", "pdf", {f, g}, RooArgList(1., a)};
+   RooArgSet obs{x, y};
+
+   // The sum over x is 3(1 + a*y). Reusing the first row's integral makes
+   // the likelihood of the same two events depend on their order.
+   for (int first : {0, 1}) {
+      RooDataSet data{"data", "data", obs};
+      for (int i : {first, 1 - first}) {
+         x.setIndex(i);
+         y.setIndex(i);
+         data.add(obs);
+      }
+      std::unique_ptr<RooAbsReal> nll{
+         pdf.createNLL(data, RooFit::ConditionalObservables(y), RooFit::EvalBackend::Cpu())};
+      for (double value : {0.5, 0.2, 0.8}) {
+         a.setVal(value);
+         const double expected = std::log(9 * (1 + value) / (2 + value));
+         EXPECT_NEAR(nll->getVal(), expected, 1.e-12) << first << " " << value;
+      }
+   }
+}
 
 /// A pdf defined by a sum of real-valued amplitude components. The amplitude
 /// values are checked against their analytic expressions, the normalized pdf
