@@ -120,7 +120,8 @@ enum Computer {
    TruthModelQuadBasis,
    TruthModelSinhBasis,
    TruthModelCoshBasis,
-   Voigtian
+   Voigtian,
+   CrystalBall
 };
 
 struct ReduceNLLOutput {

@@ -3,6 +3,7 @@
 #include <RooCBShape.h>
 #include <RooCrystalBall.h>
 #include <RooDataSet.h>
+#include <RooFit/Evaluator.h>
 #include <RooFitResult.h>
 #include <RooFormulaVar.h>
 #include <RooGenericPdf.h>
@@ -12,9 +13,11 @@
 #include <RooRealVar.h>
 #include <RooWorkspace.h>
 
+#include <cmath>
 #include <iostream>
 #include <numeric>
 #include <string>
+#include <vector>
 
 // You can also validate by comparing with the RooDSCBShape and RooSDSCBShape
 // classes that are floating around in the RooFit user community.
@@ -25,6 +28,88 @@
 // #include "RooSDSCBShape.h"
 
 #include "gtest/gtest.h"
+
+TEST(RooCrystalBall, BatchEvaluation)
+{
+   RooRealVar x{"x", "x", -100., 100.};
+   RooRealVar mean{"mean", "mean", 0.};
+   RooRealVar sigma{"sigma", "sigma", 1., 0.1, 5.};
+   RooRealVar sigmaR{"sigmaR", "sigmaR", 2., 0.1, 5.};
+   RooRealVar signedAlpha{"signedAlpha", "signedAlpha", 1.5};
+   RooRealVar alpha{"alpha", "alpha", 1.5, 0.1, 5.};
+   RooRealVar alphaR{"alphaR", "alphaR", 2., 0.1, 5.};
+   RooRealVar n{"n", "n", 1., 0.1, 10.};
+   RooRealVar nR{"nR", "nR", 4.5, 0.1, 10.};
+   RooCrystalBall single{"single", "", x, mean, sigma, signedAlpha, n};
+   RooCrystalBall symmetric{"symmetric", "", x, mean, sigma, alpha, n, true};
+   RooCrystalBall shared{"shared", "", x, mean, sigma, alpha, n, alphaR, nR};
+   RooCrystalBall asymmetric{"asymmetric", "", x, mean, sigma, sigmaR, alpha, n, alphaR, nR};
+
+   // Include the joins and both tails. For a single tail the sign can change per event.
+   const std::vector<double> values{-40., -1.5, -0.5, 0., 1.5, 2., 4., 40., -40., 40., -40.};
+   const std::vector<double> widths{1., 1., 2., 1., 1., 1., 1., 1., 1., 2., 2.};
+   const std::vector<double> alphas{1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, -1.5, -1.5, 1.5};
+   for (RooAbsReal *pdf : {&single, &symmetric, &shared, &asymmetric}) {
+      SCOPED_TRACE(pdf->GetName());
+      EXPECT_TRUE(pdf->canComputeBatchWithCuda());
+      std::vector<double> expected;
+      for (std::size_t i = 0; i < values.size(); ++i) {
+         x.setVal(values[i]);
+         sigma.setVal(widths[i]);
+         signedAlpha.setVal(alphas[i]);
+         expected.push_back(pdf->getVal());
+      }
+      // Each evaluator needs its own input nodes for the data tokens.
+      std::unique_ptr<RooAbsArg> graph{pdf->cloneTree()};
+      RooFit::Evaluator evaluator{static_cast<RooAbsReal &>(*graph)};
+      evaluator.setInput("x", values, false);
+      evaluator.setInput("sigma", widths, false);
+      if (pdf == &single)
+         evaluator.setInput("signedAlpha", alphas, false);
+      auto result = evaluator.run();
+      ASSERT_EQ(result.size(), expected.size());
+      for (std::size_t i = 0; i < result.size(); ++i)
+         EXPECT_NEAR(result[i], expected[i], 1.e-12 * expected[i]) << i;
+   }
+}
+
+TEST(RooCrystalBall, BatchLikelihood)
+{
+   RooRealVar x{"x", "x", -30., 30.};
+   RooRealVar mean{"mean", "mean", 0., -2., 2.};
+   RooRealVar sigma{"sigma", "sigma", 1., 0.1, 5.};
+   RooRealVar signedAlpha{"signedAlpha", "signedAlpha", -1.5};
+   RooRealVar alpha{"alpha", "alpha", 1.5, 0.1, 5.};
+   RooRealVar n{"n", "n", 1., 0.1, 10.};
+   RooRealVar alphaR{"alphaR", "alphaR", 2., 0.1, 5.};
+   RooRealVar nR{"nR", "nR", 4.5, 0.1, 10.};
+   RooCrystalBall single{"single", "", x, mean, sigma, signedAlpha, n};
+   RooCrystalBall twoTails{"twoTails", "", x, mean, sigma, alpha, n, alphaR, nR};
+   RooArgSet obs{x};
+   RooDataSet data{"data", "", obs};
+   for (int i = -1000; i <= 1000; ++i) {
+      x.setVal(i * 0.01);
+      data.add(obs);
+   }
+   std::vector<RooFit::EvalBackend> backends{RooFit::EvalBackend::Cpu()};
+#ifdef ROOFIT_CUDA
+   backends.push_back(RooFit::EvalBackend::Cuda());
+#endif
+   for (auto *pdf : {&single, &twoTails}) {
+      for (auto const &backend : backends) {
+         std::unique_ptr<RooAbsReal> nll{pdf->createNLL(data, backend)};
+         for (double shift : {0., 0.25, -0.5}) {
+            mean.setVal(shift);
+            double expected = 0.;
+            for (int i = 0; i < data.numEntries(); ++i) {
+               x.setVal(data.get(i)->getRealValue("x"));
+               expected -= std::log(pdf->getVal(&obs));
+            }
+            EXPECT_NEAR(nll->getVal(), expected, 1.e-10 * expected) << pdf->GetName() << " at " << shift;
+         }
+      }
+   }
+}
 
 std::unique_ptr<RooWorkspace> makeWorkspace()
 {

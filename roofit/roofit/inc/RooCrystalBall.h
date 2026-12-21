@@ -47,6 +47,8 @@ public:
 
 protected:
    double evaluate() const override;
+   void doEval(RooFit::EvalContext &ctx) const override;
+   bool canComputeBatchWithCuda() const override { return true; }
 
 private:
    RooRealProxy x_;

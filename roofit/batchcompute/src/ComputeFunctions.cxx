@@ -252,6 +252,30 @@ __rooglobal__ void computeCBShape(Batches &batches)
       batches.output[i] = fast_exp(batches.output[i]);
 }
 
+__rooglobal__ void computeCrystalBall(Batches &batches)
+{
+   const auto *args = batches.args;
+   const bool doubleSided = batches.nBatches == 8;
+   for (size_t i = BEGIN; i < batches.nEvents; i += STEP) {
+      const double dx = args[0][i] - args[1][i];
+      const double t = dx / std::abs(dx < 0 ? args[2][i] : args[3][i]);
+      const bool right = doubleSided && dx >= 0;
+      const double alpha = right ? args[6][i] : args[4][i];
+      // For a single tail, the sign of alpha selects its side.
+      const double u = doubleSided ? std::abs(t) : (alpha < 0 ? t : -t);
+      const double a = std::abs(alpha);
+      if (u > a) {
+         const double n = right ? args[7][i] : args[5][i];
+         // The power-law factor is (1 + a * (u - a) / n)^(-n).
+         batches.output[i] = -0.5 * a * a - n * std::log1p(a * (u - a) / n);
+      } else {
+         batches.output[i] = -0.5 * t * t;
+      }
+   }
+   for (size_t i = BEGIN; i < batches.nEvents; i += STEP)
+      batches.output[i] = fast_exp(batches.output[i]);
+}
+
 __rooglobal__ void computeChebychev(Batches &batches)
 {
    Batch xData = batches.args[0];
@@ -1140,7 +1164,8 @@ std::vector<void (*)(Batches &)> getFunctions()
            computeTruthModelQuadBasis,
            computeTruthModelSinhBasis,
            computeTruthModelCoshBasis,
-           computeVoigtian};
+           computeVoigtian,
+           computeCrystalBall};
 }
 } // End namespace RF_ARCH
 } // End namespace RooBatchCompute

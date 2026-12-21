@@ -47,6 +47,7 @@ where
 **/
 
 #include "RooCrystalBall.h"
+#include "RooBatchCompute.h"
 #include "RooHelpers.h"
 #include "TError.h"
 
@@ -230,6 +231,21 @@ double RooCrystalBall::evaluate() const
    } else {
       return evaluateCrystalBallTail(-t, alphaR, nR);
    }
+}
+
+void RooCrystalBall::doEval(RooFit::EvalContext &ctx) const
+{
+   using Input = std::span<const double>;
+   const Input args[] = {ctx.at(x_),
+                         ctx.at(x0_),
+                         ctx.at(sigmaL_),
+                         ctx.at(sigmaR_),
+                         ctx.at(alphaL_),
+                         ctx.at(nL_),
+                         alphaR_ ? ctx.at(*alphaR_) : Input{},
+                         nR_ ? ctx.at(*nR_) : Input{}};
+   RooBatchCompute::compute(ctx.config(this), RooBatchCompute::CrystalBall, ctx.output(),
+                            RooBatchCompute::VarSpan{args, alphaR_ ? 8u : 6u});
 }
 
 ////////////////////////////////////////////////////////////////////////////////
