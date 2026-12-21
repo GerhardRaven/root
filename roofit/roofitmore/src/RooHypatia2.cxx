@@ -538,82 +538,40 @@ double RooHypatia2::analyticalIntegral(Int_t code, const char* rangeName) const
     throw std::runtime_error("RooHypatia2 cannot be integrated analytically since parameters changed.");
   }
 
-  // The formulae to follow still use beta and zeta to facilitate comparisons with the
-  // evaluate function. Since beta and zeta are zero, all relevant terms will be disabled
-  // by defining these two constexpr:
-  constexpr double beta = 0.;
-  constexpr double cons1 = 1.;
-
   if (code != 1) {
-    throw std::logic_error("Trying to compute analytic integral with unknown configuration.");
+     throw std::logic_error("Trying to compute analytic integral with unknown configuration.");
   }
 
-  const double asigma = _a * _sigma;
-  const double a2sigma = _a2 * _sigma;
-  const double d0 = _x.min(rangeName) - _mu;
-  const double d1 = _x.max(rangeName) - _mu;
+  const double sigma = _sigma;
+  const double lambda = _lambda;
+  const double left = -_a * sigma;
+  const double right = _a2 * sigma;
+  const double lo = _x.min(rangeName) - _mu;
+  const double hi = _x.max(rangeName) - _mu;
 
+  // For beta = 0 the left tail is a reflected right tail. Integrate A * (B + x)^(-n)
+  // outwards from the core, taking the logarithmic limit at n = 1.
+  auto tailIntegral = [sigma, lambda](double a, double n, double start, double end) {
+     const auto [A, B] = computeAB_zetaZero<true>(0., a * sigma, a, lambda, sigma, n);
+     if (n == 0.)
+        return A * (end - start);
+     const double u = B + start;
+     const double logRatio = std::log1p((end - start) / u);
+     if (n == 1.)
+        return A * logRatio;
+     // Avoid subtracting nearly equal powers for n close to one or narrow ranges.
+     const double p = 1. - n;
+     return A * std::pow(u, p) * std::expm1(p * logRatio) / p;
+  };
 
-  double delta = _sigma;
-//   if (_lambda <= -1.0) {
-//     delta = _sigma * sqrt(-2. + -2.*_lambda);
-//   }
-//   else {
-//     delta = _sigma;
-//   }
-  const double deltaSq = delta*delta;
-
-  if ((d0 > -asigma) && (d1 < a2sigma)) {
-    return stIntegral(d1, delta, _lambda) - stIntegral(d0, delta, _lambda);
-  }
-
-  if (d0 > a2sigma) {
-    const double phi = 1. + a2sigma*a2sigma/deltaSq;
-    const double k1 = cons1*std::pow(phi,_lambda-0.5);
-    const double k2 = beta*k1+ cons1*(_lambda-0.5)*std::pow(phi,_lambda-1.5)*2.*a2sigma/deltaSq;
-    const double B = -a2sigma - _n2*k1/k2;
-    const double A = k1*std::pow(B+a2sigma,_n2);
-    return A*(std::pow(B+d1,1-_n2)/(1-_n2) -std::pow(B+d0,1-_n2)/(1-_n2) ) ;
-
-  }
-
-  if (d1 < -asigma) {
-    const double phi = 1. + asigma*asigma/deltaSq;
-    const double k1 = cons1*std::pow(phi,_lambda-0.5);
-    const double k2 = beta*k1- cons1*(_lambda-0.5)*std::pow(phi,_lambda-1.5)*2*asigma/deltaSq;
-    const double B = -asigma + _n*k1/k2;
-    const double A = k1*std::pow(B+asigma,_n);
-    const double I0 = A*std::pow(B-d0,1-_n)/(_n-1);
-    const double I1 = A*std::pow(B-d1,1-_n)/(_n-1);
-    return I1 - I0;
-  }
-
-
-  double I0;
-  double I1a = 0;
-  double I1b = 0;
-  if (d0 <-asigma) {
-    const double phi = 1. + asigma*asigma/deltaSq;
-    const double k1 = cons1*std::pow(phi,_lambda-0.5);
-    const double k2 = beta*k1- cons1*(_lambda-0.5)*std::pow(phi,_lambda-1.5)*2*asigma/deltaSq;
-    const double B = -asigma + _n*k1/k2;
-    const double A = k1*std::pow(B+asigma,_n);
-    I0 = A*std::pow(B-d0,1-_n)/(_n-1);
-    I1a = A*std::pow(B+asigma,1-_n)/(_n-1) - stIntegral(-asigma, delta, _lambda);
-  }
-  else {
-    I0 = stIntegral(d0, delta, _lambda);
-  }
-
-  if (d1 > a2sigma) {
-    const double phi = 1. + a2sigma*a2sigma/deltaSq;
-    const double k1 = cons1*std::pow(phi,_lambda-0.5);
-    const double k2 = beta*k1+ cons1*(_lambda-0.5)*std::pow(phi,_lambda-1.5)*2.*a2sigma/deltaSq;
-    const double B = -a2sigma - _n2*k1/k2;
-    const double A = k1*std::pow(B+a2sigma,_n2);
-    I1b = A*(std::pow(B+d1,1-_n2)/(1-_n2) -std::pow(B+a2sigma,1-_n2)/(1-_n2) ) - stIntegral(d1, delta, _lambda) +  stIntegral(a2sigma,delta, _lambda) ;
-  }
-
-  const double I1 = stIntegral(d1, delta, _lambda) + I1a + I1b;
-  return I1 - I0;
+  double integral = 0.;
+  if (lo < left)
+     integral += tailIntegral(_a, _n, -std::min(hi, left), -lo);
+  const double coreLo = std::max(lo, left);
+  const double coreHi = std::min(hi, right);
+  if (coreLo < coreHi)
+     integral += stIntegral(coreHi, sigma, lambda) - stIntegral(coreLo, sigma, lambda);
+  if (hi > right)
+     integral += tailIntegral(_a2, _n2, std::max(lo, right), hi);
+  return integral;
 }
