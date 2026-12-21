@@ -2,12 +2,35 @@
 // Authors: Stephan Hageboeck, CERN  07/2020
 
 #include "RooRealVar.h"
+#include "RooRangeBoolean.h"
 #include "RooUniformBinning.h"
 #include "RooBinning.h"
 
 #include <TFile.h>
 
 #include "gtest/gtest.h"
+
+TEST(RooRangeBoolean, ParameterizedRange)
+{
+   RooRealVar x{"x", "x", 1., 0., 10.};
+   RooRealVar lo{"lo", "lo", 1., 0., 2.};
+   RooRealVar hi{"hi", "hi", 2., 1., 3.};
+   x.setRange("mask", lo, hi);
+   RooRangeBoolean mask{"mask", "mask", x, "mask"};
+
+   // Keep x fixed: moving either bound must invalidate the cached result.
+   EXPECT_EQ(mask.getVal(), 1.);
+   lo.setVal(1.5);
+   EXPECT_EQ(mask.getVal(), 0.);
+   lo.setVal(0.5);
+   EXPECT_EQ(mask.getVal(), 1.);
+   hi.setVal(1.);
+   EXPECT_EQ(mask.getVal(), 0.);
+   hi.setVal(2.);
+   EXPECT_EQ(mask.getVal(), 1.);
+   x.setVal(2.);
+   EXPECT_EQ(mask.getVal(), 0.);
+}
 
 /// ROOT-10781
 /// Searching binning in linked lists is slow, so these were replaced by unordered maps.

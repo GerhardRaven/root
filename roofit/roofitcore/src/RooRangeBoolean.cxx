@@ -23,6 +23,7 @@ Returns `1.0` if variable is within given a range and `0.0` otherwise.
 **/
 
 #include "RooRangeBoolean.h"
+#include "RooAbsBinning.h"
 #include "RooAbsReal.h"
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -32,6 +33,12 @@ RooRangeBoolean::RooRangeBoolean(const char* name, const char* title, RooAbsReal
   _x("x", "Dependent", this, x),
   _rangeName(rangeName)
 {
+   // The bounds affect the value of the mask even when x itself does not change.
+   const auto &binning = x.getBinning(rangeName);
+   if (auto *lo = binning.lowBoundFunc())
+      addServer(*lo);
+   if (auto *hi = binning.highBoundFunc())
+      addServer(*hi);
 }
 
 
