@@ -636,13 +636,14 @@ protected:
    mutable bool _valueDirty = true; // Flag set if value needs recalculating because input values modified
    mutable bool _shapeDirty = true; // Flag set if value needs recalculating because input shapes modified
 
-   OperMode _operMode = Auto; // Dirty state propagation mode
-   bool _fast = false;        // Allow fast access mode in getVal() and proxies
+   OperMode _operMode = Auto;            // Dirty state propagation mode
+   bool _fast = false;                   // Allow fast access mode in getVal() and proxies
+   bool _prohibitServerRedirect = false; ///<! Prohibit server redirects -- Debugging tool
 
    // Owned components
    RooArgSet *_ownedComponents = nullptr; ///<! Set of owned component
 
-   bool _prohibitServerRedirect = false; ///<! Prohibit server redirects -- Debugging tool
+   ULong64_t _lastValueGeneration = 0; ///<! Last value notification propagated to clients
 
    RooExpensiveObjectCache *_eocache{nullptr}; ///<! Pointer to global cache manager for expensive components.
 
@@ -667,6 +668,7 @@ public:
    /// \endcond
 
 private:
+   void propagateValueDirty(const RooAbsArg *source, ULong64_t generation);
    void substituteServer(RooAbsArg *oldServer, RooAbsArg *newServer);
    bool
    callRedirectServersHook(RooAbsCollection const &newSet, bool mustReplaceAll, bool nameChange, bool isRecursionStep);

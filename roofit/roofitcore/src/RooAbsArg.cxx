@@ -89,6 +89,7 @@ for single nodes.
 #include <TClass.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <fstream>
 #include <sstream>
@@ -795,6 +796,23 @@ bool RooAbsArg::observableOverlaps(const RooArgSet *nset, const RooAbsArg &testA
 
 void RooAbsArg::setValueDirty(const RooAbsArg *source)
 {
+   if (_clientListValue.empty()) {
+      if (_operMode == Auto && !_inhibitDirty)
+         _valueDirty = true;
+      return;
+   }
+
+   // A graph can move between threads. Use one process-wide sequence, not one per thread.
+   // Reserve zero for ordinary traversal if the sequence ever wraps.
+   static std::atomic<ULong64_t> next{1};
+   auto generation = next.load(std::memory_order_relaxed);
+   while (generation && !next.compare_exchange_weak(generation, generation + 1, std::memory_order_relaxed)) {
+   }
+   propagateValueDirty(source, generation);
+}
+
+void RooAbsArg::propagateValueDirty(const RooAbsArg *source, ULong64_t generation)
+{
    if (_operMode != Auto || _inhibitDirty)
       return;
 
@@ -815,7 +833,14 @@ void RooAbsArg::setValueDirty(const RooAbsArg *source)
       return;
    }
 
-   // Propagate dirty flag to all clients if this is a down->up transition
+   // Only joins can be reached along multiple paths. A dirty server can have clean
+   // clients, so skip repeated visits within this notification, not across changes.
+   if (generation && !_verboseDirty && _serverList.size() > 1) {
+      if (_lastValueGeneration == generation)
+         return;
+      _lastValueGeneration = generation;
+   }
+
    if (_verboseDirty) {
       cxcoutD(LinkStateMgmt) << "RooAbsArg::setValueDirty(" << (source ? source->GetName() : "self") << "->"
                              << GetName() << "," << this << "): dirty flag " << (_valueDirty ? "already " : "")
@@ -825,7 +850,7 @@ void RooAbsArg::setValueDirty(const RooAbsArg *source)
    _valueDirty = true;
 
    for (auto client : _clientListValue) {
-      client->setValueDirty(source);
+      client->propagateValueDirty(source, generation);
    }
 }
 

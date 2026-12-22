@@ -9,14 +9,124 @@
 #include <RooGaussian.h>
 #include <RooHelpers.h>
 #include <RooMinimizer.h>
+#include <RooProduct.h>
 #include <RooRandom.h>
 #include <RooRealVar.h>
 
+#include <chrono>
 #include <cmath>
+#include <deque>
+#include <memory>
+#include <string>
+#include <vector>
 
 #include "gtest_wrapper.h"
 
 using EvalBackendParametrizedTest = RooFitEvalBackendTest;
+
+TEST(RooMinimizer, PropagateThroughDirtyJoin)
+{
+   RooRealVar x{"x", "", 1., -10., 10.};
+   RooAddition left{"left", "", {x}};
+   RooAddition right{"right", "", {x}};
+   RooAddition join{"join", "", {left, right}};
+   RooAddition result{"result", "", {join}};
+
+   EXPECT_DOUBLE_EQ(result.getVal(), 2.);
+   x.setVal(2.);
+   // A client can clear its flag without evaluating its servers. The next
+   // notification must reach it even though the join is still dirty.
+   ASSERT_TRUE(result.isValueDirtyAndClear());
+   ASSERT_TRUE(join.isValueDirty());
+   x.setVal(3.);
+   EXPECT_DOUBLE_EQ(result.getVal(), 6.);
+
+   join.setOperMode(RooAbsArg::AClean);
+   x.setVal(4.);
+   EXPECT_FALSE(result.isValueDirty());
+   join.setOperMode(RooAbsArg::Auto);
+   x.setVal(5.);
+   EXPECT_DOUBLE_EQ(result.getVal(), 10.);
+}
+
+TEST(RooMinimizer, NestedDiamondFit)
+{
+   RooRealVar x{"x", "", -20., 20.};
+   RooDataSet data{"data", "", {x}};
+   for (int i = 0; i < 100; ++i) {
+      x.setVal(i % 4 - 1.);
+      data.add({x});
+   }
+
+   // Each diamond maps the mean to 0.25 * mean + 0.75 * mean. The likelihood
+   // stays the same, but 12 joins give 4096 paths for each parameter change.
+   for (int depth : {0, 12}) {
+      RooRealVar mean{"mean", "", -1., -5., 5.};
+      RooRealVar a{"a", "", 0.25};
+      RooRealVar b{"b", "", 0.75};
+      RooAbsReal *node = &mean;
+      std::deque<RooProduct> branches;
+      std::deque<RooAddition> joins;
+      for (int i = 0; i < depth; ++i) {
+         auto suffix = std::to_string(i);
+         auto &left = branches.emplace_back(("left" + suffix).c_str(), "", RooArgSet{*node, a});
+         auto &right = branches.emplace_back(("right" + suffix).c_str(), "", RooArgSet{*node, b});
+         node = &joins.emplace_back(("sum" + suffix).c_str(), "", RooArgList{left, right});
+      }
+
+      RooGaussian pdf{"pdf", "", x, *node, 1.};
+      std::unique_ptr<RooAbsReal> nll{pdf.createNLL(data, RooFit::EvalBackend("cpu"))};
+      RooMinimizer minimizer{*nll};
+      minimizer.setEps(0.001);
+      nll->getVal();
+      using Clock = std::chrono::steady_clock;
+      const std::string label = depth ? "diamond" : "flat";
+      // Separate propagation from likelihood evaluation and minimizer setup.
+      auto start = Clock::now();
+      for (int i = 0; i < 100; ++i)
+         mean.setVal(i % 2 ? -1. : 1.);
+      auto elapsed = Clock::now() - start;
+      RecordProperty(label + "_100_updates_us", std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count());
+
+      start = Clock::now();
+      ASSERT_EQ(minimizer.migrad(), 0);
+      ASSERT_EQ(minimizer.hesse(), 0);
+      elapsed = Clock::now() - start;
+      // Report timing in the GoogleTest XML without a machine-dependent threshold.
+      RecordProperty(label + "_fit_us", std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count());
+      EXPECT_NEAR(mean.getVal(), 0.5, 1.e-3);
+      EXPECT_NEAR(mean.getError(), 0.1, 1.e-3);
+   }
+}
+
+TEST(RooMinimizer, PreserveExternalClientMode)
+{
+   struct Observer : RooAddition {
+      using RooAddition::RooAddition;
+      void operModeHook() override { sawAlwaysDirty |= operMode() == ADirty; }
+      bool sawAlwaysDirty = false;
+   };
+
+   RooRealVar x{"x", "", -20., 20.};
+   RooRealVar mean{"mean", "", -1., -5., 5.};
+   RooGaussian pdf{"pdf", "", x, mean, 1.};
+   RooDataSet data{"data", "", {x}};
+   for (double value : {-1., 0., 1., 2.}) {
+      x.setVal(value);
+      data.add({x});
+   }
+   std::unique_ptr<RooAbsReal> nll{pdf.createNLL(data, RooFit::EvalBackend("cpu"))};
+   Observer external{"external", "", {mean}};
+   EXPECT_DOUBLE_EQ(external.getVal(), -1.);
+   RooMinimizer minimizer{*nll};
+   minimizer.setEps(0.001);
+   ASSERT_EQ(minimizer.migrad(), 0);
+   ASSERT_EQ(minimizer.hesse(), 0);
+   EXPECT_FALSE(external.sawAlwaysDirty);
+   EXPECT_NEAR(mean.getVal(), 0.5, 1.e-3);
+   EXPECT_NEAR(mean.getError(), 0.5, 1.e-3);
+   EXPECT_DOUBLE_EQ(external.getVal(), mean.getVal());
+}
 
 // Unit test corresponding to the rf601 tutorial, but parametrized for the
 // different evaluation backends.
