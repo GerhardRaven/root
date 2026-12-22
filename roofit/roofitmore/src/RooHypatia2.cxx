@@ -237,6 +237,47 @@ double Gauss2F1(double a, double b, double c, double x){
 double stIntegral(double d1, double delta, double l){
   return d1 * Gauss2F1(0.5, 0.5-l, 3./2, -d1*d1/(delta*delta));
 }
+
+// Measure distances outwards from the join. The tail is A * (scale + distance)^(-n).
+// Storing scale - a*sigma instead would lose the scale for tiny positive n.
+struct ZetaZeroTail {
+   double amplitude;
+   double scale;
+   double n;
+
+   double value(double distance) const { return amplitude * std::pow(scale + distance, -n); }
+
+   double integral(double distance, double width) const
+   {
+      if (n == 0.)
+         return amplitude * width;
+
+      const double u = scale + distance;
+      const double logRatio = std::log1p(width / u);
+      if (n == 1.)
+         return amplitude * logRatio;
+
+      // Factor out the larger power so expm1 stays bounded even for tiny u.
+      const double p = 1. - n;
+      if (p > 0.)
+         return -amplitude * std::pow(u + width, p) * std::expm1(-p * logRatio) / p;
+      return amplitude * std::pow(u, p) * std::expm1(p * logRatio) / p;
+   }
+};
+
+// Reflect the left tail by changing the sign of beta.
+ZetaZeroTail makeTail(double beta, double a, double lambda, double sigma, double n)
+{
+   const double phi = 1. + a * a;
+   const double height = std::exp(beta * (a * sigma)) * std::pow(phi, lambda - 0.5);
+   // Match the logarithmic derivative of the core at the join.
+   const double slope = (1. - 2. * lambda) * a / (sigma * phi) - beta;
+   const double scale = slope == 0. ? 0. : n / slope;
+   // The constant limit also covers a scale that underflows for subnormal n.
+   if (scale == 0.)
+      return {height, 0., 0.};
+   return {height * std::pow(scale, n), scale, n};
+}
 }
 
 double RooHypatia2::evaluate() const
@@ -283,24 +324,10 @@ double RooHypatia2::evaluate() const
     const double delta = _sigma;
 
     if (d < -asigma ) {
-      const double cons1 = std::exp(-beta*asigma);
-      const double phi = 1. + _a * _a;
-      const double k1 = cons1 * std::pow(phi, _lambda-0.5);
-      const double k2 = beta*k1 - cons1*(_lambda-0.5) * std::pow(phi, _lambda-1.5) * 2.*_a/delta;
-      const double B = -asigma + _n*k1/k2;
-      const double A = k1*std::pow(B+asigma, _n);
-
-      out = A*std::pow(B-d, -_n);
+       out = makeTail(-beta, _a, _lambda, delta, _n).value(-d - asigma);
     }
     else if (d > a2sigma) {
-      const double cons1 = std::exp(beta*a2sigma);
-      const double phi = 1. + _a2*_a2;
-      const double k1 = cons1 * std::pow(phi, _lambda-0.5);
-      const double k2 = beta*k1 + cons1*(_lambda-0.5) * std::pow(phi, _lambda-1.5) * 2.*_a2/delta;
-      const double B = -a2sigma - _n2*k1/k2;
-      const double A = k1*std::pow(B+a2sigma, _n2);
-
-      out =  A*std::pow(B+d, -_n2);
+       out = makeTail(beta, _a2, _lambda, delta, _n2).value(d - a2sigma);
     }
     else {
       out = std::exp(beta*d) * std::pow(1. + d*d/(delta*delta), _lambda - 0.5);
@@ -363,24 +390,10 @@ void compute(std::span<double> output, Tx x, Tl lambda, Tz zeta, Tb beta, Ts sig
       const double delta = sigma[i];
 
       if (d < -asigma ) {
-        const double cons1 = std::exp(-beta[i]*asigma);
-        const double phi = 1. + a[i] * a[i];
-        const double k1 = cons1 * std::pow(phi, lambda[i]-0.5);
-        const double k2 = beta[i]*k1 - cons1*(lambda[i]-0.5) * std::pow(phi, lambda[i]-1.5) * 2.*a[i]/delta;
-        const double B = -asigma + n[i]*k1/k2;
-        const double A = k1*std::pow(B+asigma, n[i]);
-
-        output[i] = A*std::pow(B-d, -n[i]);
+         output[i] = makeTail(-beta[i], a[i], lambda[i], delta, n[i]).value(-d - asigma);
       }
       else if (d > a2sigma) {
-        const double cons1 = std::exp(beta[i]*a2sigma);
-        const double phi = 1. + a2[i]*a2[i];
-        const double k1 = cons1 * std::pow(phi, lambda[i]-0.5);
-        const double k2 = beta[i]*k1 + cons1*(lambda[i]-0.5) * std::pow(phi, lambda[i]-1.5) * 2.*a2[i]/delta;
-        const double B = -a2sigma - n2[i]*k1/k2;
-        const double A = k1*std::pow(B+a2sigma, n2[i]);
-
-        output[i] =  A*std::pow(B+d, -n2[i]);
+         output[i] = makeTail(beta[i], a2[i], lambda[i], delta, n2[i]).value(d - a2sigma);
       }
       else {
         output[i] = std::exp(beta[i]*d) * std::pow(1. + d*d/(delta*delta), lambda[i] - 0.5);
@@ -395,18 +408,6 @@ std::pair<double, double> computeAB_zetaNZero(double asigma, double lambda, doub
   const double k2 = diff_eval(right ? asigma : -asigma, lambda, alpha, beta, delta);
   const double B = -asigma + (right ? -1 : 1.) * n*k1/k2;
   const double A = k1 * std::pow(B+asigma, n);
-
-  return {A, B};
-}
-
-template<bool right>
-std::pair<double, double> computeAB_zetaZero(double beta, double asigma, double a, double lambda, double delta, double n) {
-  const double cons1 = std::exp((right ? 1. : -1.) * beta*asigma);
-  const double phi = 1. + a * a;
-  const double k1 = cons1 * std::pow(phi, lambda-0.5);
-  const double k2 = beta*k1 + (right ? 1. : -1) * cons1*(lambda-0.5) * std::pow(phi, lambda-1.5) * 2.*a/delta;
-  const double B = -asigma + (right ? -1. : 1.) * n*k1/k2;
-  const double A = k1*std::pow(B+asigma, n);
 
   return {A, B};
 }
@@ -450,17 +451,17 @@ void compute(std::span<double> output, std::span<const double> x,
   } else if (zeta == 0. && lambda < 0.) {
     const double delta = sigma;
 
-    const auto AB_l = computeAB_zetaZero<false>(beta, asigma,  a,  lambda, delta, n);
-    const auto AB_r = computeAB_zetaZero<true>(beta, a2sigma, a2, lambda, delta, n2);
+    const auto left = makeTail(-beta, a, lambda, delta, n);
+    const auto right = makeTail(beta, a2, lambda, delta, n2);
 
     for (std::size_t i = 0; i < N; ++i) {
       const double d = x[i] - mu[i];
 
       if (d < -asigma ) {
-        output[i] = AB_l.first*std::pow(AB_l.second - d, -n);
+         output[i] = left.value(-d - asigma);
       }
       else if (d > a2sigma) {
-        output[i] = AB_r.first * std::pow(AB_r.second + d, -n2);
+         output[i] = right.value(d - a2sigma);
       }
       else {
         output[i] = std::exp(beta*d) * std::pow(1. + d*d/(delta*delta), lambda - 0.5);
@@ -549,29 +550,19 @@ double RooHypatia2::analyticalIntegral(Int_t code, const char* rangeName) const
   const double lo = _x.min(rangeName) - _mu;
   const double hi = _x.max(rangeName) - _mu;
 
-  // For beta = 0 the left tail is a reflected right tail. Integrate A * (B + x)^(-n)
-  // outwards from the core, taking the logarithmic limit at n = 1.
-  auto tailIntegral = [sigma, lambda](double a, double n, double start, double end) {
-     const auto [A, B] = computeAB_zetaZero<true>(0., a * sigma, a, lambda, sigma, n);
-     if (n == 0.)
-        return A * (end - start);
-     const double u = B + start;
-     const double logRatio = std::log1p((end - start) / u);
-     if (n == 1.)
-        return A * logRatio;
-     // Avoid subtracting nearly equal powers for n close to one or narrow ranges.
-     const double p = 1. - n;
-     return A * std::pow(u, p) * std::expm1(p * logRatio) / p;
-  };
-
+  // For beta = 0 the left tail is a reflected right tail.
   double integral = 0.;
-  if (lo < left)
-     integral += tailIntegral(_a, _n, -std::min(hi, left), -lo);
+  if (lo < left) {
+     const double end = std::min(hi, left);
+     integral += makeTail(0., _a, lambda, sigma, _n).integral(left - end, end - lo);
+  }
   const double coreLo = std::max(lo, left);
   const double coreHi = std::min(hi, right);
   if (coreLo < coreHi)
      integral += stIntegral(coreHi, sigma, lambda) - stIntegral(coreLo, sigma, lambda);
-  if (hi > right)
-     integral += tailIntegral(_a2, _n2, std::max(lo, right), hi);
+  if (hi > right) {
+     const double start = std::max(lo, right);
+     integral += makeTail(0., _a2, lambda, sigma, _n2).integral(start - right, hi - start);
+  }
   return integral;
 }

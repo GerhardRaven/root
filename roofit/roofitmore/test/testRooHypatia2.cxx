@@ -3,6 +3,7 @@
 #include <RooNumIntConfig.h>
 #include <RooAbsPdf.h>
 #include <RooConstVar.h>
+#include <RooFit/Evaluator.h>
 #include <RooHypatia2.h>
 #include <RooRealVar.h>
 #include <RooWorkspace.h>
@@ -10,6 +11,8 @@
 #include "gtest/gtest.h"
 
 #include <cmath>
+#include <memory>
+#include <vector>
 
 TEST(RooHypatia2, AnalyticIntegration)
 {
@@ -94,4 +97,90 @@ TEST(RooHypatia2, UnitTailExponent)
 
    nL.setVal(0.);
    check(-2., -1., 0.25);
+}
+
+TEST(RooHypatia2, TinyTailExponent)
+{
+   RooRealVar x{"x", "x", -2., 2.};
+   RooRealVar lambda{"lambda", "lambda", -1.5, -3., -1.};
+   RooRealVar n{"n", "n", 1.e-16, 0., 1.};
+   RooConstVar zero{"zero", "zero", 0.};
+   RooConstVar one{"one", "one", 1.};
+   RooHypatia2 pdf{"pdf", "pdf", x, lambda, zero, zero, one, zero, one, n, one, n};
+
+   // The scale n/2 disappears when added to -1. Both tails are constant to within the tolerance.
+   std::unique_ptr<RooAbsReal> integral{pdf.createIntegral(x)};
+   EXPECT_NEAR(integral->getVal(), 1. + std::atan(1.), 1.e-12);
+   const std::vector<double> points{-2., 2.};
+   for (double point : points) {
+      x.setVal(point);
+      EXPECT_NEAR(pdf.getVal(), 0.25, 1.e-12);
+   }
+
+   RooFit::Evaluator evaluator{pdf};
+   evaluator.setInput("x", points, false);
+   auto checkBatch = [&] {
+      const auto values = evaluator.run();
+      ASSERT_EQ(values.size(), points.size());
+      for (double value : values)
+         EXPECT_NEAR(value, 0.25, 1.e-12);
+   };
+   checkBatch();
+   // Also exercise the generic evaluator where n varies per event.
+   const std::vector<double> exponents{1.e-16, 1.e-20};
+   evaluator.setInput("n", exponents, false);
+   checkBatch();
+}
+
+TEST(RooHypatia2, AsymmetricTails)
+{
+   RooRealVar x{"x", "x", -2., 2.};
+   RooRealVar lambda{"lambda", "lambda", -1.5, -3., -1.};
+   RooConstVar zero{"zero", "zero", 0.};
+   RooConstVar one{"one", "one", 1.};
+   RooConstVar half{"half", "half", 0.5};
+   RooHypatia2 pdf{"pdf", "pdf", x, lambda, zero, zero, one, zero, one, zero, half, one};
+
+   // The left tail is constant at 1/4. The right tail starts at 1/2 and equals (2/5)/(x + 1/8).
+   x.setRange("right", 1., 2.);
+   std::unique_ptr<RooAbsReal> right{pdf.createIntegral(x, "right")};
+   EXPECT_NEAR(right->getVal(), 0.4 * std::log(17. / 9.), 1.e-12);
+   const double core = 0.25 + 0.2 + 0.5 * (std::atan(1.) + std::atan(0.5));
+   std::unique_ptr<RooAbsReal> full{pdf.createIntegral(x)};
+   EXPECT_NEAR(full->getVal(), 0.25 + core + 0.4 * std::log(17. / 5.), 1.e-12);
+}
+
+TEST(RooHypatia2, TailReflection)
+{
+   RooRealVar x{"x", "x", -2., 2.};
+   RooRealVar lambda{"lambda", "lambda", -1.5, -3., -1.};
+   RooRealVar beta{"beta", "beta", 0.125, -1., 1.};
+   RooConstVar zero{"zero", "zero", 0.};
+   RooConstVar one{"one", "one", 1.};
+   RooHypatia2 pdf{"pdf", "pdf", x, lambda, zero, beta, one, zero, one, one, one, one};
+
+   // With symmetric tail parameters, f(-x, beta) = f(x, -beta).
+   // At x = 1 the height is exp(beta)/4 and the logarithmic derivative is beta - 2.
+   auto rightTailAtTwo = [](double b) { return std::exp(b) / (4. * (3. - b)); };
+   const double b = beta.getVal();
+   const std::vector<double> points{-2., 2.};
+   x.setVal(-2.);
+   EXPECT_NEAR(pdf.getVal(), rightTailAtTwo(-b), 1.e-14);
+   x.setVal(2.);
+   EXPECT_NEAR(pdf.getVal(), rightTailAtTwo(b), 1.e-14);
+
+   RooFit::Evaluator evaluator{pdf};
+   evaluator.setInput("x", points, false);
+   const auto fixed = evaluator.run();
+   ASSERT_EQ(fixed.size(), points.size());
+   EXPECT_NEAR(fixed[0], rightTailAtTwo(-b), 1.e-14);
+   EXPECT_NEAR(fixed[1], rightTailAtTwo(b), 1.e-14);
+
+   // Vary beta per event to exercise the generic batch evaluator.
+   const std::vector<double> betas{b, -b};
+   evaluator.setInput("beta", betas, false);
+   const auto reflected = evaluator.run();
+   ASSERT_EQ(reflected.size(), points.size());
+   EXPECT_NEAR(reflected[0], rightTailAtTwo(-b), 1.e-14);
+   EXPECT_NEAR(reflected[1], rightTailAtTwo(-b), 1.e-14);
 }
