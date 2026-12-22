@@ -49,7 +49,9 @@ TEST(RooMinimizer, PropagateThroughDirtyJoin)
    EXPECT_DOUBLE_EQ(result.getVal(), 10.);
 }
 
-TEST(RooMinimizer, NestedDiamondFit)
+namespace {
+
+void checkGaussianFit(RooRealVar &mean, RooAbsReal &node, const std::string &label)
 {
    RooRealVar x{"x", "", -20., 20.};
    RooDataSet data{"data", "", {x}};
@@ -58,6 +60,40 @@ TEST(RooMinimizer, NestedDiamondFit)
       data.add({x});
    }
 
+   RooGaussian pdf{"pdf", "", x, node, 1.};
+   std::unique_ptr<RooAbsReal> nll{pdf.createNLL(data, RooFit::EvalBackend("cpu"))};
+   RooMinimizer minimizer{*nll};
+   minimizer.setEps(0.001);
+   // For 100 unit-width observations with mean 0.5, changing the mean
+   // from -1 to +1 lowers the NLL by exactly 100.
+   const double initial = nll->getVal();
+   mean.setVal(1.);
+   EXPECT_NEAR(nll->getVal() - initial, -100., 1.e-9);
+   mean.setVal(-1.);
+   EXPECT_NEAR(nll->getVal(), initial, 1.e-9);
+   using Microseconds = std::chrono::microseconds;
+   using Clock = std::chrono::steady_clock;
+   // Separate propagation from likelihood evaluation and minimizer setup.
+   auto start = Clock::now();
+   for (int i = 0; i < 100; ++i)
+      mean.setVal(i % 2 ? -1. : 1.);
+   auto elapsed = Clock::now() - start;
+   testing::Test::RecordProperty(label + "_100_updates_us", std::chrono::duration_cast<Microseconds>(elapsed).count());
+
+   start = Clock::now();
+   ASSERT_EQ(minimizer.migrad(), 0);
+   ASSERT_EQ(minimizer.hesse(), 0);
+   elapsed = Clock::now() - start;
+   // Report timing in the GoogleTest XML without a machine-dependent threshold.
+   testing::Test::RecordProperty(label + "_fit_us", std::chrono::duration_cast<Microseconds>(elapsed).count());
+   EXPECT_NEAR(mean.getVal(), 0.5, 1.e-3);
+   EXPECT_NEAR(mean.getError(), 0.1, 1.e-3);
+}
+
+} // namespace
+
+TEST(RooMinimizer, NestedDiamondFit)
+{
    // Each diamond maps the mean to 0.25 * mean + 0.75 * mean. The likelihood
    // stays the same, but 12 joins give 4096 paths for each parameter change.
    for (int depth : {0, 12}) {
@@ -74,29 +110,35 @@ TEST(RooMinimizer, NestedDiamondFit)
          node = &joins.emplace_back(("sum" + suffix).c_str(), "", RooArgList{left, right});
       }
 
-      RooGaussian pdf{"pdf", "", x, *node, 1.};
-      std::unique_ptr<RooAbsReal> nll{pdf.createNLL(data, RooFit::EvalBackend("cpu"))};
-      RooMinimizer minimizer{*nll};
-      minimizer.setEps(0.001);
-      nll->getVal();
-      using Clock = std::chrono::steady_clock;
-      const std::string label = depth ? "diamond" : "flat";
-      // Separate propagation from likelihood evaluation and minimizer setup.
-      auto start = Clock::now();
-      for (int i = 0; i < 100; ++i)
-         mean.setVal(i % 2 ? -1. : 1.);
-      auto elapsed = Clock::now() - start;
-      RecordProperty(label + "_100_updates_us", std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count());
-
-      start = Clock::now();
-      ASSERT_EQ(minimizer.migrad(), 0);
-      ASSERT_EQ(minimizer.hesse(), 0);
-      elapsed = Clock::now() - start;
-      // Report timing in the GoogleTest XML without a machine-dependent threshold.
-      RecordProperty(label + "_fit_us", std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count());
-      EXPECT_NEAR(mean.getVal(), 0.5, 1.e-3);
-      EXPECT_NEAR(mean.getError(), 0.1, 1.e-3);
+      checkGaussianFit(mean, *node, depth ? "diamond" : "flat");
    }
+}
+
+TEST(RooMinimizer, WideDiamondFit)
+{
+   // Model a wide parameter dependency in a time-dependent angular fit.
+   // Split 64 ways, rejoin in groups of four, then split each partial sum
+   // 48 ways. This gives 3072 paths in just two stages, with unchanged mean.
+   RooRealVar mean{"mean", "", -1., -5., 5.};
+   RooRealVar firstWeight{"firstWeight", "", 1. / 64};
+   RooRealVar secondWeight{"secondWeight", "", 1. / 48};
+   std::deque<RooProduct> branches;
+   std::deque<RooAddition> groups;
+   RooArgList terms;
+   for (int i = 0; i < 16; ++i) {
+      RooArgList inputs;
+      for (int j = 0; j < 4; ++j) {
+         auto name = "input" + std::to_string(4 * i + j);
+         inputs.add(branches.emplace_back(name.c_str(), "", RooArgSet{mean, firstWeight}));
+      }
+      auto &group = groups.emplace_back(("group" + std::to_string(i)).c_str(), "", inputs);
+      for (int j = 0; j < 48; ++j) {
+         auto name = "term" + std::to_string(48 * i + j);
+         terms.add(branches.emplace_back(name.c_str(), "", RooArgSet{group, secondWeight}));
+      }
+   }
+   RooAddition sum{"sum", "", terms};
+   checkGaussianFit(mean, sum, "wide");
 }
 
 TEST(RooMinimizer, PreserveExternalClientMode)
