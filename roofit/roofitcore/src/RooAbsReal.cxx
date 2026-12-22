@@ -666,7 +666,9 @@ RooFit::OwningPtr<RooAbsReal> RooAbsReal::createIntObj(const RooArgSet& iset2, c
            << "-dim value cache for integral over " << iset2 << " as a function of " << cacheParams << " in range " << (rangeName?rangeName:"<none>") <<  std::endl ;
       std::string name = std::string{integral->GetName()} + "_CACHE_[" + cacheParams.contentsString() + "]";
       auto cachedIntegral = std::make_unique<RooCachedReal>(name.c_str(),name.c_str(),*integral,cacheParams);
-      cachedIntegral->setInterpolationOrder(2) ;
+      // Workspaces written before the order was configurable use quadratic interpolation.
+      const char *order = getStringAttribute("CACHEPARAMINTORDER");
+      cachedIntegral->setInterpolationOrder(order ? std::stoi(order) : 2);
       cachedIntegral->setCacheSource(true) ;
       if (integral->operMode()==ADirty) {
    cachedIntegral->setOperMode(ADirty) ;
@@ -4088,21 +4090,37 @@ void RooAbsReal::setEvalErrorLoggingMode(RooAbsReal::ErrorLoggingMode m)
 
 ////////////////////////////////////////////////////////////////////////////////
 
-void RooAbsReal::setParameterizeIntegral(const RooArgSet& paramVars)
+/// Parameterize subsequently created integrals using quadratic interpolation.
+void RooAbsReal::setParameterizeIntegral(const RooArgSet &paramVars)
 {
-  std::string plist ;
-  for (auto const* arg : paramVars) {
-    if (!dependsOnValue(*arg)) {
-      coutW(InputArguments) << "RooAbsReal::setParameterizeIntegral(" << GetName()
-             << ") function does not depend on listed parameter " << arg->GetName() << ", ignoring" << std::endl ;
-      continue ;
-    }
-    if (!plist.empty()) plist += ":" ;
-    plist += arg->GetName() ;
-  }
-  setStringAttribute("CACHEPARAMINT",plist.c_str()) ;
+   setParameterizeIntegral(paramVars, 2);
 }
 
+////////////////////////////////////////////////////////////////////////////////
+/// Cache subsequently created integrals on the "cache" binning of the specified
+/// variables. Configure this before evaluating a PDF or creating its integrals.
+/// \param[in] paramVars Variables on which the integral depends.
+/// \param[in] intOrder Interpolation order (0 for bin contents, 1 for linear,
+/// 2 for quadratic, 3 for cubic). See RooDataHist::weight() for limits.
+void RooAbsReal::setParameterizeIntegral(const RooArgSet &paramVars, int intOrder)
+{
+   if (intOrder < 0)
+      throw std::invalid_argument("RooAbsReal::setParameterizeIntegral: negative interpolation order");
+   std::string plist;
+   for (auto const *arg : paramVars) {
+      if (!dependsOnValue(*arg)) {
+         coutW(InputArguments) << "RooAbsReal::setParameterizeIntegral(" << GetName()
+                               << ") function does not depend on listed parameter " << arg->GetName() << ", ignoring"
+                               << std::endl;
+         continue;
+      }
+      if (!plist.empty())
+         plist += ":";
+      plist += arg->GetName();
+   }
+   setStringAttribute("CACHEPARAMINT", plist.c_str());
+   setStringAttribute("CACHEPARAMINTORDER", std::to_string(intOrder).c_str());
+}
 
 /** Base function for computing multiple values of a RooAbsReal.
 \param ctx An evaluation context object

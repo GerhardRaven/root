@@ -13,6 +13,7 @@
 #include <RooGlobalFunc.h>
 #include <RooHelpers.h>
 #include <RooPolyVar.h>
+#include <RooPolynomial.h>
 #include <RooProduct.h>
 #include <RooRealVar.h>
 #include <RooUniform.h>
@@ -214,4 +215,34 @@ TEST(RooAbsReal, ParameterizedIntegralCache)
    std::unique_ptr<RooAbsReal> cached{gauss.createIntegral(x)};
 
    EXPECT_NEAR(cached->getVal(), reference->getVal(), 1e-6 * reference->getVal());
+}
+
+TEST(RooAbsReal, ParameterizedIntegralOrder)
+{
+   RooHelpers::LocalChangeMsgLevel changeMsgLvl(RooFit::WARNING);
+   RooRealVar x("x", "x", 0., 1.);
+   RooRealVar p("p", "p", 2.75, 0., 6.);
+   p.setBins(6, "cache");
+   RooFormulaVar cube("cube", "@0*@0*@0", p);
+   RooArgSet obs{x};
+
+   // Integral = 1 + p^3 / 2. At p = 2.75 the neighbouring bin centres
+   // are 2.5 and 3.5. Only cubic interpolation reproduces the integral.
+   auto check = [&](int order, double expected) {
+      RooPolynomial pdf("pdf", "", x, cube);
+      pdf.setParameterizeIntegral(p, order);
+      std::unique_ptr<RooAbsReal> integral{pdf.createIntegral(obs)};
+      EXPECT_NEAR(integral->getVal(), expected, 1e-10);
+      EXPECT_NEAR(pdf.getNorm(obs), expected, 1e-10);
+   };
+   check(0, 1 + 15.625 / 2);
+   check(1, 1 + 22.4375 / 2);
+   check(2, 1 + 21.03125 / 2);
+   check(3, 1 + 2.75 * 2.75 * 2.75 / 2);
+
+   RooPolynomial pdf("pdf", "", x, cube);
+   EXPECT_THROW(pdf.setParameterizeIntegral(p, -1), std::invalid_argument);
+   pdf.setParameterizeIntegral(p, 3);
+   pdf.setParameterizeIntegral(p);
+   EXPECT_NEAR(pdf.getNorm(obs), 1 + 21.03125 / 2, 1e-10);
 }

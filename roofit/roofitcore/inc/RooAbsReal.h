@@ -219,8 +219,8 @@ public:
   }
   virtual RooFit::OwningPtr<RooAbsReal> createIntegral(const RooArgSet& iset, const RooArgSet* nset=nullptr, const RooNumIntConfig* cfg=nullptr, const char* rangeName=nullptr) const ;
 
-
-  void setParameterizeIntegral(const RooArgSet& paramVars) ;
+  void setParameterizeIntegral(const RooArgSet &paramVars);
+  void setParameterizeIntegral(const RooArgSet &paramVars, int intOrder);
 
   // Create running integrals
   RooFit::OwningPtr<RooAbsReal> createRunningIntegral(const RooArgSet& iset, const RooArgSet& nset={}) ;

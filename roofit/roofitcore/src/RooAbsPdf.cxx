@@ -155,7 +155,6 @@ called for each data event.
 #include "RooNumCdf.h"
 #include "RooFitResult.h"
 #include "RooNumGenConfig.h"
-#include "RooCachedReal.h"
 #include "RooRealIntegral.h"
 #include "RooWorkspace.h"
 #include "RooNaNPacker.h"
@@ -518,33 +517,9 @@ bool RooAbsPdf::syncNormalization(const RooArgSet *nset, bool adjustProxies) con
          GlobalSelectComponentRAII selCompRAII(true);
          normInt = std::unique_ptr<RooAbsReal>{createIntegral(depList, *getIntegratorConfig(), nr)}.release();
       }
-      static_cast<RooRealIntegral *>(normInt)->setAllowComponentSelection(false);
+      // createIntegral already applies any requested interpolation cache.
+      // Component selection is handled by the guard above, also for cached integrals.
       normInt->getVal();
-      //     std::cout << "resulting normInt = " << normInt->GetName() << std::endl ;
-
-      const char *cacheParamsStr = getStringAttribute("CACHEPARAMINT");
-      if (cacheParamsStr && strlen(cacheParamsStr)) {
-
-         std::unique_ptr<RooArgSet> intParams{normInt->getVariables()};
-
-         RooArgSet cacheParams = RooHelpers::selectFromArgSet(*intParams, cacheParamsStr);
-
-         if (!cacheParams.empty()) {
-            cxcoutD(Caching) << "RooAbsReal::createIntObj(" << GetName() << ") INFO: constructing "
-                             << cacheParams.size() << "-dim value cache for integral over " << depList
-                             << " as a function of " << cacheParams << " in range " << (nr ? nr : "<default>")
-                             << std::endl;
-            std::string name = normInt->GetName() + ("_CACHE_[" + cacheParams.contentsString()) + "]";
-            RooCachedReal *cachedIntegral = new RooCachedReal(name.c_str(), name.c_str(), *normInt, cacheParams);
-            cachedIntegral->setInterpolationOrder(2);
-            cachedIntegral->addOwnedComponents(*normInt);
-            cachedIntegral->setCacheSource(true);
-            if (normInt->operMode() == ADirty) {
-               cachedIntegral->setOperMode(ADirty);
-            }
-            normInt = cachedIntegral;
-         }
-      }
       _norm = normInt;
    }
 
