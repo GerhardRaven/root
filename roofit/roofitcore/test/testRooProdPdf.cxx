@@ -397,6 +397,54 @@ TEST(RooProdPdf, MultiRangeProductNormalization)
    }
 }
 
+TEST(RooProdPdf, ConditionalMultiRange)
+{
+   using namespace RooFit;
+   for (bool explicitReference : {false, true}) {
+      SCOPED_TRACE(explicitReference);
+      RooWorkspace ws;
+      // After normalization on [0,4], p(x|y) = (1 + k*y*(x-2))/4.
+      ws.factory("Polynomial::gx(x[0,4],{expr::slope('k*y/(1-2*k*y)',k[0.05,-0.1,0.1],y[0,4])})");
+      ws.factory("Uniform::gy({y})");
+      auto &x = *ws.var("x");
+      auto &y = *ws.var("y");
+      RooArgSet obs{x, y};
+      for (auto v : {&x, &y}) {
+         v->setRange("low", 0., 1.);
+         v->setRange("high", 2., 4.);
+         v->setRange("full", 0., 4.);
+      }
+      RooProdPdf pdf("pdf", "", {*ws.pdf("gy")}, Conditional(*ws.pdf("gx"), x));
+      if (explicitReference)
+         pdf.fixRefRange("full");
+
+      RooDataSet data("data", "", obs);
+      for (double v : {0.25, 0.75, 2.25, 3.75}) {
+         x.setVal(v);
+         y.setVal(v);
+         data.add(obs);
+      }
+      std::unique_ptr<RooAbsReal> nll{pdf.createNLL(data, Range("low,high"), EvalBackend::Cpu())};
+      pdf.setNormRange("low,high");
+      std::unique_ptr<RooAbsReal> lowX{pdf.createIntegral(x, NormSet(obs), Range("low"))};
+      for (double k : {0.05, -0.08, 0.}) {
+         ws.var("k")->setVal(k);
+         // Integrating 1 + k*y*(x-2) gives 1 - 3*k/4 and 4 + 12*k.
+         double norm = 5. + 11.25 * k;
+         double expectedNll = 0.;
+         for (double v : {0.25, 0.75, 2.25, 3.75}) {
+            x.setVal(v);
+            y.setVal(v);
+            double expected = (1. + k * v * (v - 2.)) / norm;
+            EXPECT_NEAR(pdf.getVal(obs), expected, 1.e-7);
+            EXPECT_NEAR(lowX->getVal(), (1. - 1.5 * k * v) / norm, 1.e-7);
+            expectedNll -= std::log(expected);
+         }
+         EXPECT_NEAR(nll->getVal(), expectedNll, 1.e-6);
+      }
+   }
+}
+
 /// This test covers a potential problem with the custom normalization ranges
 /// of PDFs: the value of a RooProdPdf should not depend on the normalization
 /// ranges of its clients. TODO: this is still a problem! It needs to be fixed,

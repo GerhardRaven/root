@@ -655,68 +655,33 @@ std::unique_ptr<RooProdPdf::CacheElem> RooProdPdf::createCacheElem(const RooArgS
   RooArgSet outerIntDeps;
   groupProductTerms(groupedList, outerIntDeps, factorized);
 
-  // Loop over groups
-  // Find groups of type F(x|y), i.e. termImpSet!=0, construct ratio object
-  std::map<std::string, RooArgSet> ratioTerms;
-  for (auto const& group : groupedList) {
-    if (1 == group.size()) {
-      RooArgSet* term = group[0];
+  // For a conditional factor F(x|y), the probability to enter a box depends
+  // on y. Integrate this probability with the marginal G(y) in each box.
+  // rearrangeProduct specializes the numerator for each range, so use one
+  // range as a template, never a comma-separated name for a single range.
+  const bool multiRange = _normRange.Contains(",");
+  if (_refRangeName || multiRange) {
+     const char *refRange = _refRangeName ? RooNameReg::str(_refRangeName) : nullptr;
+     const auto ranges = ROOT::Split(_normRange.Data(), ",", /*skipEmpty=*/true);
+     const char *range = ranges.empty() ? nullptr : ranges.front().c_str();
+     for (int i = 0; i < factorized.terms.GetSize(); ++i) {
+        auto const &imps = *factorized.termImpDeps(i);
+        auto const &norm = *factorized.termNormDeps(i);
+        if (imps.empty() || (!multiRange && isRangeIdentical(norm, _normRange, _refRangeName)))
+           continue;
 
-      Int_t termIdx = factorized.terms.IndexOf(term);
-      RooArgSet *norm=static_cast<RooArgSet*>(factorized.norms.At(termIdx));
-      RooArgSet *imps=static_cast<RooArgSet*>(factorized.imps.At(termIdx));
-      RooArgSet termNSet(*norm);
-      RooArgSet termImpSet(*imps);
-
-      if (!termImpSet.empty() && nullptr != _refRangeName) {
-
-   // WVE we can skip this if the ref range is equal to the normalization range
-   // LM : avoid making integral ratio if range is the same. Why was not included ??? (same at line 857)
-   if (!isRangeIdentical(termNSet, _normRange, _refRangeName)) {
-     auto ratio = makeCondPdfRatioCorr(*static_cast<RooAbsReal*>(term->first()), termNSet, termImpSet, normRange(), RooNameReg::str(_refRangeName));
-     std::ostringstream str; termImpSet.printValue(str);
-     ratioTerms[str.str()].addOwned(std::move(ratio));
-   }
-      }
-
-    } else {
-      for (auto const& term : group) {
-
-   Int_t termIdx = factorized.terms.IndexOf(term);
-   RooArgSet *norm=static_cast<RooArgSet*>(factorized.norms.At(termIdx));
-   RooArgSet *imps=static_cast<RooArgSet*>(factorized.imps.At(termIdx));
-   RooArgSet termNSet(*norm);
-   RooArgSet termImpSet(*imps);
-
-   if (!termImpSet.empty() && nullptr != _refRangeName) {
-
-     // WVE we can skip this if the ref range is equal to the normalization range
-     if (!isRangeIdentical(termNSet, _normRange, _refRangeName)) {
-       auto ratio = makeCondPdfRatioCorr(*static_cast<RooAbsReal*>(term->first()), termNSet, termImpSet, normRange(), RooNameReg::str(_refRangeName));
-       std::ostringstream str; termImpSet.printValue(str);
-       ratioTerms[str.str()].addOwned(std::move(ratio));
+        // Attach the correction only if this product also models the imported observables.
+        for (int j = 0; j < factorized.terms.GetSize(); ++j) {
+           if (!imps.equals(*factorized.termNormDeps(j)))
+              continue;
+           auto &term = *static_cast<RooArgSet *>(factorized.terms.At(i));
+           auto &marginal = *static_cast<RooArgSet *>(factorized.terms.At(j));
+           auto ratio = makeCondPdfRatioCorr(*static_cast<RooAbsReal *>(term.first()), norm, imps, range, refRange);
+           marginal.add(*ratio);
+           cache->_ownedList.addOwned(std::move(ratio));
+           break;
+        }
      }
-   }
-      }
-    }
-
-  }
-
-  // Find groups with y as termNSet
-  // Replace G(y) with (G(y),ratio)
-  for (auto const& group : groupedList) {
-      for (auto const& term : group) {
-   Int_t termIdx = factorized.terms.IndexOf(term);
-   RooArgSet *norm = static_cast<RooArgSet*>(factorized.norms.At(termIdx));
-   RooArgSet termNSet(*norm);
-
-   // If termNset matches index of ratioTerms, insert ratio here
-   ostringstream str; termNSet.printValue(str);
-   if (!ratioTerms[str.str()].empty()) {
-     term->add(ratioTerms[str.str()]);
-     cache->_ownedList.addOwned(std::move(ratioTerms[str.str()]));
-   }
-      }
   }
 
   for (auto const& group : groupedList) {
