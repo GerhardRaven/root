@@ -314,12 +314,6 @@ protected:
      return (!_norm || !isActiveNormSet(nset)) && syncNormalization(nset);
   }
 
-  void invalidateNormalization() const
-  {
-     setActiveNormSet(nullptr);
-     _norm = nullptr;
-  }
-
   double _rawValue = 0;
   mutable RooAbsReal* _norm = nullptr; ///<! Normalization integral (owned by _normMgr)
   mutable RooArgSet const* _normSet = nullptr; ///<! Normalization set with for above integral
@@ -348,11 +342,21 @@ protected:
   static TString _normRangeOverride ;
 
 private:
-  mutable RooFit::UniqueId<RooArgSet>::Value_t _normSetId = RooFit::UniqueId<RooArgSet>::nullval; ///<! Unique ID of the currently-active normalization set
+   // Nested evaluation can change the active set without invalidating the integrals.
+   void clearActiveNormalization() const
+   {
+      setActiveNormSet(nullptr);
+      _norm = nullptr;
+   }
 
-  friend class RooAbsReal;
+   void clearNormalizationCache();
+   void normalizationRangeChanged();
+   mutable RooFit::UniqueId<RooArgSet>::Value_t _normSetId =
+      RooFit::UniqueId<RooArgSet>::nullval; ///<! Unique ID of the currently-active normalization set
 
-  ClassDefOverride(RooAbsPdf,5) // Abstract PDF with normalization support
+   friend class RooAbsReal;
+
+   ClassDefOverride(RooAbsPdf, 5) // Abstract PDF with normalization support
 };
 
 
