@@ -650,11 +650,20 @@ public:
    /// \endcond
 
 private:
-   enum class Change {
-      Value,
-      Shape
+   struct Change {
+      enum Kind {
+         Value = 1,
+         Shape = 2,
+         Both = Value | Shape
+      };
+      const RooAbsArg *source;
+      ULong64_t generation;
+
+      bool mark(ULong64_t &last) const;
+      void trace(const RooAbsArg &target, const char *what) const;
    };
-   void propagate(Change kind, const RooAbsArg *source, ULong64_t generation);
+   template <Change::Kind kind>
+   void propagate(Change change);
    void substituteServer(RooAbsArg *oldServer, RooAbsArg *newServer);
    bool
    callRedirectServersHook(RooAbsCollection const &newSet, bool mustReplaceAll, bool nameChange, bool isRecursionStep);
