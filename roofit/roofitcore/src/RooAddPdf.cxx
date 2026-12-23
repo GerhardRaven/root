@@ -518,34 +518,23 @@ std::pair<const RooArgSet*, AddCacheElem*> RooAddPdf::getNormAndCache(const RooA
 
 double RooAddPdf::getValV(const RooArgSet* normSet) const
 {
-  auto normAndCache = getNormAndCache(normSet);
-  const RooArgSet* nset = normAndCache.first;
-  AddCacheElem* cache = normAndCache.second;
-  updateCoefficients(*cache, nset);
+   // A coefficient can invalidate this sum while it is being evaluated.
+   auto commit = beginEvaluation(_value, CacheUpdate::ValueAndShape);
+   auto [nset, cache] = getNormAndCache(normSet);
+   updateCoefficients(*cache, nset);
 
-  // Process change in last data set used
-  bool nsetChanged(false) ;
-  if (!isActiveNormSet(nset) || _norm==nullptr) {
-    nsetChanged = syncNormalization(nset) ;
-  }
-
-  // Do running sum of coef/pdf pairs, calculate lastCoef.
-  if (isValueDirty() || nsetChanged) {
-     const auto start = generation();
-     _value = 0.0;
-
-     for (unsigned int i = 0; i < _pdfList.size(); ++i) {
-        auto &pdf = static_cast<RooAbsPdf &>(_pdfList[i]);
-        double snormVal = 1.;
-        snormVal = cache->suppNormVal(i);
-
-        double pdfVal = pdf.getVal(nset);
-        if (pdf.isSelectedComp()) {
-           _value += pdfVal * _coefCache[i] / snormVal;
-        }
-     }
-     acknowledge(start);
-  }
+   const bool nsetChanged = (!isActiveNormSet(nset) || !_norm) && syncNormalization(nset);
+   if (isValueDirty() || nsetChanged) {
+      double sum = 0.;
+      for (unsigned int i = 0; i < _pdfList.size(); ++i) {
+         auto &pdf = static_cast<RooAbsPdf &>(_pdfList[i]);
+         const double snormVal = cache->suppNormVal(i);
+         const double pdfVal = pdf.getVal(nset);
+         if (pdf.isSelectedComp())
+            sum += pdfVal * _coefCache[i] / snormVal;
+      }
+      commit(sum);
+   }
 
   return _value;
 }

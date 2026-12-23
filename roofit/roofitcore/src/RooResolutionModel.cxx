@@ -229,14 +229,10 @@ double RooResolutionModel::getValV(const RooArgSet* nset) const
 
   // Return value of object. Calculated if dirty, otherwise cached value is returned.
   if (isValueDirty()) {
-     const auto start = generation();
-     _value = evaluate();
-
-     // WVE insert traceEval traceEval
+     auto commit = beginEvaluation(_value, CacheUpdate::ValueAndShape);
+     commit(evaluate());
      if (_verboseDirty)
         cxcoutD(Tracing) << "RooResolutionModel(" << GetName() << ") value = " << _value << std::endl;
-
-     acknowledge(start);
   }
 
   return _value ;
