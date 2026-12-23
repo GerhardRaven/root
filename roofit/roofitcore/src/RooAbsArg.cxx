@@ -804,47 +804,63 @@ ULong64_t nextGeneration()
 }
 } // namespace
 
+/// A shared client can see the same notification through both kinds of edge.
+bool RooAbsArg::Change::mark(ULong64_t &last) const
+{
+   if (generation && !_verboseDirty && last == generation)
+      return false;
+   // Even without deduplication, a change during evaluation must be visible.
+   last = generation ? generation : last + 1;
+   return true;
+}
+
+void RooAbsArg::Change::trace(const RooAbsArg &target, const char *what) const
+{
+   oocxcoutD(&target, LinkStateMgmt) << what << " change " << generation << ": " << source->GetName() << " -> "
+                                     << target.GetName() << std::endl;
+}
+
 /// Invalidate this value and its value clients in automatic mode.
 void RooAbsArg::setValueDirty(const RooAbsArg *source)
 {
-   propagate(Change::Value, source, nextGeneration());
+   propagate<Change::Value>({source, nextGeneration()});
 }
 
 /// Invalidate this shape and both the shapes and values of shape clients.
 void RooAbsArg::setShapeDirty(const RooAbsArg *source)
 {
-   propagate(Change::Shape, source, nextGeneration());
+   propagate<Change::Shape>({source, nextGeneration()});
 }
 
-void RooAbsArg::propagate(Change kind, const RooAbsArg *source, ULong64_t generation)
+/// The edge determines the requested bits at compile time. Deduplicate them
+/// independently: a previous value visit must not suppress a new shape visit.
+template <RooAbsArg::Change::Kind kind>
+void RooAbsArg::propagate(Change change)
 {
-   if (kind == Change::Value && (_operMode != Auto || _inhibitDirty))
+   const bool value = (kind & Change::Value) && _operMode == Auto && !_inhibitDirty;
+   if (kind == Change::Value && !value)
       return;
-   if (source == this) {
+   if (change.source == this) {
       coutE(LinkStateMgmt) << "Cyclical dependency at " << GetName() << std::endl;
       return;
    }
-   if (!source)
-      source = this;
-   const bool shape = kind == Change::Shape;
-   auto &last = shape ? _lastShapeGeneration : _lastValueGeneration;
-   if (generation && !_verboseDirty && last == generation)
-      return;
-   // Even without deduplication, a change during evaluation must be visible.
-   last = generation ? generation : last + 1;
-   if (_verboseDirty)
-      cxcoutD(LinkStateMgmt) << (shape ? "Shape" : "Value") << " change " << generation << ": " << source->GetName()
-                             << " -> " << GetName() << std::endl;
-   if (shape) {
+   if (!change.source)
+      change.source = this;
+
+   // A shape change affects both properties of shape clients, not value-only clients.
+   if ((kind & Change::Shape) && change.mark(_lastShapeGeneration)) {
+      if (_verboseDirty)
+         change.trace(*this, "Shape");
       _shapeDirty = true;
-      for (auto *client : _clientListShape) {
-         client->propagate(Change::Shape, source, generation);
-         client->propagate(Change::Value, source, generation);
-      }
-   } else {
+      for (auto *client : _clientListShape)
+         client->propagate<Change::Both>(change);
+   }
+   if (value && change.mark(_lastValueGeneration)) {
+      if (_verboseDirty)
+         change.trace(*this, "Value");
       _valueDirty = true;
       for (auto *client : _clientListValue)
-         client->propagate(Change::Value, source, generation);
+         client->propagate<Change::Value>(change);
    }
 }
 
