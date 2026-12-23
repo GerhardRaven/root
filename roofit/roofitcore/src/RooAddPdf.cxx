@@ -518,13 +518,12 @@ std::pair<const RooArgSet*, AddCacheElem*> RooAddPdf::getNormAndCache(const RooA
 
 double RooAddPdf::getValV(const RooArgSet* normSet) const
 {
-   // A coefficient can invalidate this sum while it is being evaluated.
-   auto commit = beginEvaluation(_value, CacheUpdate::ValueAndShape);
    auto [nset, cache] = getNormAndCache(normSet);
-   updateCoefficients(*cache, nset);
-
-   const bool nsetChanged = (!isActiveNormSet(nset) || !_norm) && syncNormalization(nset);
+   const bool nsetChanged = syncNormalizationIfNeeded(nset);
    if (isValueDirty() || nsetChanged) {
+      // Synchronization dirties the sum; only subsequent changes need a retry.
+      auto commit = beginEvaluation(_value, CacheUpdate::ValueAndShape);
+      updateCoefficients(*cache, nset);
       double sum = 0.;
       for (unsigned int i = 0; i < _pdfList.size(); ++i) {
          auto &pdf = static_cast<RooAbsPdf &>(_pdfList[i]);
