@@ -1,6 +1,8 @@
 // Tests for RooRealIntegral
 // Authors: Jonas Rembser, CERN 10/2022
 
+#include <RooAbsIntegrator.h>
+#include <RooCategory.h>
 #include <RooConstVar.h>
 #include <RooDataHist.h>
 #include <RooDataSet.h>
@@ -10,9 +12,11 @@
 #include <RooGenericPdf.h>
 #include <RooHelpers.h>
 #include <RooHistPdf.h>
+#include <RooNumIntFactory.h>
 #include <RooPlot.h>
 #include <RooProduct.h>
 #include <RooProjectedPdf.h>
+#include <RooRealBinding.h>
 #include <RooRealIntegral.h>
 #include <RooRealVar.h>
 #include <RooWorkspace.h>
@@ -24,6 +28,80 @@
 #include "gtest_wrapper.h"
 
 #include <memory>
+#include <stdexcept>
+
+namespace {
+class ThrowingIntegrand final : public RooAbsReal {
+public:
+   ThrowingIntegrand(RooRealVar &x, RooCategory &category) : RooAbsReal("f", ""), _x{x}, _category{category}
+   {
+      addServer(x);
+      addServer(category);
+   }
+
+   TObject *clone(const char *) const override { return new ThrowingIntegrand(*this); }
+   bool fail = false;
+
+private:
+   double evaluate() const override
+   {
+      // Only throw once quadrature has moved away from the starting point.
+      if (fail && _x.getVal() != 0.37 && _category.getIndex() == 0)
+         throw std::runtime_error("integration failed");
+      return _x.getVal() + _category.getIndex();
+   }
+
+   RooRealVar &_x;
+   RooCategory &_category;
+};
+} // namespace
+
+TEST(RooAbsIntegrator, RestoreAfterException)
+{
+   RooRealVar x{"x", "", 0.37, 0., 1.};
+   RooCategory category{"category", ""};
+   category.defineType("a", 0);
+   ThrowingIntegrand f{x, category};
+   RooRealBinding binding{f, RooArgSet{x}};
+   auto integrator = RooNumIntFactory::instance().createIntegrator(binding, *RooAbsReal::defaultIntegratorConfig());
+   ASSERT_TRUE(integrator);
+   EXPECT_DOUBLE_EQ(f.getVal(), 0.37);
+   f.fail = true;
+   EXPECT_THROW(integrator->calculate(), std::runtime_error);
+   f.fail = false;
+   EXPECT_DOUBLE_EQ(x.getVal(), 0.37);
+   EXPECT_NEAR(integrator->calculate(), 0.5, 1.e-12);
+   EXPECT_DOUBLE_EQ(x.getVal(), 0.37);
+}
+
+TEST(RooRealIntegral, RestoreAfterException)
+{
+   for (bool sumCategory : {false, true}) {
+      SCOPED_TRACE(sumCategory);
+      RooRealVar x{"x", "", 0.37, 0., 1.};
+      RooCategory category{"category", ""};
+      category.defineType("a", 0);
+      category.defineType("b", 1);
+      const int initial = sumCategory ? 1 : 0;
+      category.setIndex(initial);
+      ThrowingIntegrand f{x, category};
+      RooArgSet vars{x};
+      if (sumCategory)
+         vars.add(category);
+      std::unique_ptr<RooAbsReal> integral{f.createIntegral(vars)};
+      EXPECT_DOUBLE_EQ(f.getVal(), 0.37 + initial);
+      f.fail = true;
+      EXPECT_THROW(integral->getVal(), std::runtime_error);
+      f.fail = false;
+      EXPECT_DOUBLE_EQ(x.getVal(), 0.37);
+      EXPECT_EQ(category.getIndex(), initial);
+      EXPECT_DOUBLE_EQ(f.getVal(), 0.37 + initial);
+
+      // Retry without any server change that could invalidate a stale result.
+      EXPECT_NEAR(integral->getVal(), sumCategory ? 2. : 0.5, 1.e-12);
+      EXPECT_DOUBLE_EQ(f.getVal(), 0.37 + initial);
+   }
+}
 
 namespace {
 RooArgList getSortedServers(RooAbsArg const &arg)
