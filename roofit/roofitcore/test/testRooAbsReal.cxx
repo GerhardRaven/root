@@ -72,12 +72,22 @@ public:
    TObject *clone(const char *) const override { return nullptr; }
    bool active(const RooArgSet &set) const { return isActiveNormSet(&set); }
    const RooArgSet *nested = nullptr;
+   enum class Numerator {
+      Constant,
+      Raw,
+      SwitchSet
+   };
+   Numerator numerator = Numerator::Constant;
    bool failRaw = false;
    bool failIntegral = false;
 
 private:
    double evaluate() const override
    {
+      if (_normSet && numerator == Numerator::Raw)
+         return getValV(nullptr);
+      if (_normSet && numerator == Numerator::SwitchSet)
+         getNorm(nested);
       if (!_normSet && nested) {
          getNorm(nested);
          if (failRaw)
@@ -91,11 +101,12 @@ private:
          return 1;
       return matchArgs(all, anal, _y) ? 2 : 0;
    }
-   double analyticalIntegral(int code, const char *) const override
+   double analyticalIntegral(int code, const char *range) const override
    {
       if (failIntegral)
          throw std::runtime_error("integral failed");
-      return (code == 1 ? _x : _y).getMax();
+      const auto &axis = code == 1 ? _x : _y;
+      return axis.getMax(range) - axis.getMin(range);
    }
    RooRealVar &_x;
    RooRealVar &_y;
@@ -118,6 +129,57 @@ TEST(RooAbsReal, NestedNormalizationDuringRawEvaluation)
       }
       EXPECT_DOUBLE_EQ(pdf.getVal(X), 0.5);
       EXPECT_DOUBLE_EQ(pdf.getVal(Y), 0.25);
+   }
+}
+
+TEST(RooAbsReal, NestedNormalizationDuringNumerator)
+{
+   RooRealVar x("x", "", 0., 2.), y("y", "", 0., 4.);
+   RooArgSet X{x}, Y{y};
+   NestedNormPdf pdf(x, y);
+   pdf.nested = &Y;
+   pdf.numerator = NestedNormPdf::Numerator::Raw;
+   pdf.failRaw = true;
+   EXPECT_THROW(pdf.getVal(X), std::runtime_error);
+   pdf.failRaw = false;
+   EXPECT_DOUBLE_EQ(pdf.getVal(X), 0.5);
+   EXPECT_TRUE(pdf.active(X));
+   EXPECT_DOUBLE_EQ(pdf.getVal(X), 0.5);
+   pdf.nested = &X;
+   EXPECT_DOUBLE_EQ(pdf.getVal(Y), 0.25);
+   EXPECT_TRUE(pdf.active(Y));
+
+   // The nested call can also leave a non-null integral for the wrong set.
+   pdf.numerator = NestedNormPdf::Numerator::SwitchSet;
+   pdf.nested = &Y;
+   EXPECT_DOUBLE_EQ(pdf.getVal(X), 0.5);
+   EXPECT_TRUE(pdf.active(X));
+}
+
+TEST(RooAbsReal, RangeChangeWithoutActiveNormalization)
+{
+   RooRealVar x("x", "", 0.1, 0., 1.), y("y", "", 0., 2.);
+   RooArgSet X{x}, Y{y};
+   x.setRange("quarter", 0., 0.25);
+   for (auto setter : {&RooAbsPdf::setNormRange, &RooAbsPdf::setNormRangeOverride}) {
+      for (bool fail : {false, true}) {
+         SCOPED_TRACE(fail);
+         NestedNormPdf pdf(x, y);
+         EXPECT_DOUBLE_EQ(pdf.getVal(X), 1.);
+         if (fail) {
+            pdf.failIntegral = true;
+            EXPECT_THROW(pdf.getVal(Y), std::runtime_error);
+            pdf.failIntegral = false;
+         } else {
+            pdf.nested = &Y;
+            EXPECT_DOUBLE_EQ(pdf.getValV(nullptr), 1.);
+         }
+         EXPECT_FALSE(pdf.active(X));
+         (pdf.*setter)("quarter");
+         EXPECT_DOUBLE_EQ(pdf.getVal(X), 4.);
+         (pdf.*setter)(nullptr);
+         EXPECT_DOUBLE_EQ(pdf.getVal(X), 1.);
+      }
    }
 }
 

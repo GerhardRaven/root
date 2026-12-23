@@ -308,7 +308,7 @@ double RooAbsPdf::getValV(const RooArgSet* nset) const
            // A nested normalization can have rebound proxies and replaced
            // the integral. Rebuild the association on the next normalized read.
            if (pdf._normSet || pdf._norm != integral) {
-              pdf.invalidateNormalization();
+              pdf.clearActiveNormalization();
               return;
            }
            pdf._normSet = set;
@@ -327,6 +327,9 @@ double RooAbsPdf::getValV(const RooArgSet* nset) const
   if (isValueDirty() || nintChanged || _norm->isValueDirty()) {
      auto commit = beginEvaluation(_value, CacheUpdate::ValueAndShape);
      const double rawVal = evaluate();
+     // The numerator can recursively evaluate this PDF with a different
+     // normalization. Reacquire the denominator rather than saving a pointer.
+     syncNormalizationIfNeeded(nset);
      const double normVal = _norm->getVal();
      commit(RooFit::Detail::normalizeWithNaNPacking(*this, rawVal, normVal));
   }
@@ -534,7 +537,7 @@ try {
    return true;
 } catch (...) {
    // Never reuse the previous integral with a partially synchronized set.
-   invalidateNormalization();
+   clearActiveNormalization();
    throw;
 }
 
@@ -2675,38 +2678,30 @@ void sterilizeClientCaches(RooAbsArg & arg) {
 
 } // namespace
 
-
-////////////////////////////////////////////////////////////////////////////////
-
-void RooAbsPdf::setNormRange(const char* rangeName)
+// A failed or nested evaluation can leave cached integrals but no active one.
+void RooAbsPdf::clearNormalizationCache()
 {
-  _normRange = rangeName ? rangeName : "";
-
-  // the stuff that the clients have cached may depend on the normalization range
-  sterilizeClientCaches(*this);
-
-  if (_norm) {
-    _normMgr.sterilize() ;
-    _norm = nullptr ;
-  }
+   clearActiveNormalization();
+   _normMgr.sterilize();
 }
 
-
-////////////////////////////////////////////////////////////////////////////////
-
-void RooAbsPdf::setNormRangeOverride(const char* rangeName)
+void RooAbsPdf::normalizationRangeChanged()
 {
-  _normRangeOverride = rangeName ? rangeName : "";
-
-  // the stuff that the clients have cached may depend on the normalization range
-  sterilizeClientCaches(*this);
-
-  if (_norm) {
-    _normMgr.sterilize() ;
-    _norm = nullptr ;
-  }
+   clearNormalizationCache();
+   sterilizeClientCaches(*this);
 }
 
+void RooAbsPdf::setNormRange(const char *rangeName)
+{
+   _normRange = rangeName ? rangeName : "";
+   normalizationRangeChanged();
+}
+
+void RooAbsPdf::setNormRangeOverride(const char *rangeName)
+{
+   _normRangeOverride = rangeName ? rangeName : "";
+   normalizationRangeChanged();
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Hook function intercepting redirectServer calls. Discard current
@@ -2715,12 +2710,8 @@ void RooAbsPdf::setNormRangeOverride(const char* rangeName)
 bool RooAbsPdf::redirectServersHook(const RooAbsCollection & newServerList, bool mustReplaceAll,
                                     bool nameChange, bool isRecursiveStep)
 {
-  // If servers are redirected, the cached normalization integrals and
-  // normalization sets are most likely invalid.
-  _normMgr.sterilize();
-
-  invalidateNormalization();
-  return RooAbsReal::redirectServersHook(newServerList, mustReplaceAll, nameChange, isRecursiveStep);
+   clearNormalizationCache();
+   return RooAbsReal::redirectServersHook(newServerList, mustReplaceAll, nameChange, isRecursiveStep);
 }
 
 
