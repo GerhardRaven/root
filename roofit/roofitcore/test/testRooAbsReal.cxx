@@ -61,25 +61,141 @@ private:
 };
 } // namespace
 
+namespace {
+class NestedNormPdf final : public RooAbsPdf {
+public:
+   NestedNormPdf(RooRealVar &x, RooRealVar &y) : RooAbsPdf("nested", ""), _x(x), _y(y)
+   {
+      addServer(x);
+      addServer(y);
+   }
+   TObject *clone(const char *) const override { return nullptr; }
+   bool active(const RooArgSet &set) const { return isActiveNormSet(&set); }
+   const RooArgSet *nested = nullptr;
+   bool failRaw = false;
+   bool failIntegral = false;
+
+private:
+   double evaluate() const override
+   {
+      if (!_normSet && nested) {
+         getNorm(nested);
+         if (failRaw)
+            throw std::runtime_error("raw evaluation failed");
+      }
+      return 1.;
+   }
+   int getAnalyticalIntegral(RooArgSet &all, RooArgSet &anal, const char *) const override
+   {
+      if (matchArgs(all, anal, _x))
+         return 1;
+      return matchArgs(all, anal, _y) ? 2 : 0;
+   }
+   double analyticalIntegral(int code, const char *) const override
+   {
+      if (failIntegral)
+         throw std::runtime_error("integral failed");
+      return (code == 1 ? _x : _y).getMax();
+   }
+   RooRealVar &_x;
+   RooRealVar &_y;
+};
+} // namespace
+
+TEST(RooAbsReal, NestedNormalizationDuringRawEvaluation)
+{
+   RooRealVar x("x", "", 0., 2.), y("y", "", 0., 4.);
+   RooArgSet X{x}, Y{y};
+   for (bool fail : {false, true}) {
+      NestedNormPdf pdf(x, y);
+      EXPECT_DOUBLE_EQ(pdf.getVal(X), 0.5);
+      pdf.nested = &Y;
+      pdf.failRaw = fail;
+      if (fail) {
+         EXPECT_THROW(pdf.getValV(nullptr), std::runtime_error);
+      } else {
+         EXPECT_DOUBLE_EQ(pdf.getValV(nullptr), 1.);
+      }
+      EXPECT_DOUBLE_EQ(pdf.getVal(X), 0.5);
+      EXPECT_DOUBLE_EQ(pdf.getVal(Y), 0.25);
+   }
+}
+
+TEST(RooAbsReal, RawEvaluationDuringInitialNormalization)
+{
+   RooRealVar x("x", "", 0., 2.), y("y", "", 0., 4.);
+   RooArgSet X{x};
+   NestedNormPdf pdf(x, y);
+   pdf.forceNumInt(true);
+   EXPECT_NEAR(pdf.getVal(X), 0.5, 1.e-12);
+   EXPECT_TRUE(pdf.active(X));
+}
+
+TEST(RooAbsReal, RetryNormalizationAfterFailedIntegral)
+{
+   RooRealVar x("x", "", 0., 2.), y("y", "", 0., 4.);
+   RooArgSet X{x}, Y{y};
+   NestedNormPdf pdf(x, y);
+   EXPECT_DOUBLE_EQ(pdf.getVal(X), 0.5);
+   pdf.failIntegral = true;
+   EXPECT_THROW(pdf.getVal(Y), std::runtime_error);
+   pdf.failIntegral = false;
+   EXPECT_DOUBLE_EQ(pdf.getVal(Y), 0.25);
+   EXPECT_DOUBLE_EQ(pdf.getVal(X), 0.5);
+}
+
+TEST(RooAbsReal, StableMixtureAfterNormalization)
+{
+   RooRealVar x("x", "", 0., -10., 10.), y("y", "", 0., -10., 10.);
+   struct CountingGaussian final : RooGaussian {
+      using RooGaussian::RooGaussian;
+      mutable int calls = 0;
+      double getValV(const RooArgSet *obs) const override
+      {
+         ++calls;
+         return RooGaussian::getValV(obs);
+      }
+   };
+   CountingGaussian a("a", "", x, 0., 1.), b("b", "", x, 3., 1.);
+   RooRealVar f("f", "", 0.3, 0., 1.);
+   RooAddPdf pdf("pdf", "", {a, b}, {f});
+   RooArgSet X{x}, XY{x, y};
+   for (auto *obs : {&X, &XY, &X}) {
+      const double expected = 0.3 * a.getVal(obs) + 0.7 * b.getVal(obs);
+      EXPECT_DOUBLE_EQ(pdf.getVal(obs), expected);
+      EXPECT_FALSE(pdf.isValueDirty());
+      const int calls = a.calls + b.calls;
+      EXPECT_GT(calls, 0);
+      EXPECT_DOUBLE_EQ(pdf.getVal(obs), expected);
+      EXPECT_EQ(a.calls + b.calls, calls);
+   }
+}
+
 TEST(RooAbsReal, ForcedEvaluationPreservesPendingChange)
 {
-   for (bool global : {false, true}) {
-      SCOPED_TRACE(global);
-      RooRealVar x("x", "", 1., -5., 5.);
-      RooAddition y("y", "", {x});
-      EXPECT_DOUBLE_EQ(y.getVal(), 1.);
-      x.setVal(2.);
-      if (global)
-         RooAbsArg::setDirtyInhibit(true);
-      else
-         y.setOperMode(RooAbsArg::ADirty);
-      EXPECT_DOUBLE_EQ(y.getVal(), 2.);
-      x.setVal(3.);
-      if (global)
-         RooAbsArg::setDirtyInhibit(false);
-      else
-         y.setOperMode(RooAbsArg::Auto);
-      EXPECT_DOUBLE_EQ(y.getVal(), 3.);
+   for (bool pending : {false, true}) {
+      SCOPED_TRACE(pending);
+      for (bool global : {false, true}) {
+         SCOPED_TRACE(global);
+         RooRealVar x("x", "", 1., -5., 5.);
+         RooAddition y("y", "", {x});
+         EXPECT_DOUBLE_EQ(y.getVal(), 1.);
+         // Exercise both an already pending change and a clean cache on entry.
+         if (pending)
+            x.setVal(2.);
+         if (global)
+            RooAbsArg::setDirtyInhibit(true);
+         else
+            y.setOperMode(RooAbsArg::ADirty);
+         x.setVal(2.);
+         EXPECT_DOUBLE_EQ(y.getVal(), 2.);
+         x.setVal(3.);
+         if (global)
+            RooAbsArg::setDirtyInhibit(false);
+         else
+            y.setOperMode(RooAbsArg::Auto);
+         EXPECT_DOUBLE_EQ(y.getVal(), 3.);
+      }
    }
 }
 

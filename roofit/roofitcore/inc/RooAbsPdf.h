@@ -309,6 +309,17 @@ protected:
 
   virtual bool syncNormalization(const RooArgSet *nset, bool adjustProxies = true) const;
 
+  bool syncNormalizationIfNeeded(const RooArgSet *nset) const
+  {
+     return (!_norm || !isActiveNormSet(nset)) && syncNormalization(nset);
+  }
+
+  void invalidateNormalization() const
+  {
+     setActiveNormSet(nullptr);
+     _norm = nullptr;
+  }
+
   double _rawValue = 0;
   mutable RooAbsReal* _norm = nullptr; ///<! Normalization integral (owned by _normMgr)
   mutable RooArgSet const* _normSet = nullptr; ///<! Normalization set with for above integral

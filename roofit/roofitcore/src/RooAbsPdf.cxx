@@ -302,24 +302,26 @@ double RooAbsPdf::getValV(const RooArgSet* nset) const
         const RooAbsPdf &pdf;
         const RooArgSet *set;
         decltype(_normSetId) id;
+        const RooAbsReal *integral;
         ~RestoreNormSet()
         {
+           // A nested normalization can have rebound proxies and replaced
+           // the integral. Rebuild the association on the next normalized read.
+           if (pdf._normSet || pdf._norm != integral) {
+              pdf.invalidateNormalization();
+              return;
+           }
            pdf._normSet = set;
            pdf._normSetId = id;
         }
-     } restore{*this, _normSet, _normSetId};
+     } restore{*this, _normSet, _normSetId, _norm};
      setActiveNormSet(nullptr);
      const double val = evaluate();
 
      return TMath::IsNaN(val) ? 0. : val;
   }
 
-
-  // Process change in last data set used
-  bool nintChanged(false) ;
-  if (!isActiveNormSet(nset) || _norm==nullptr) {
-    nintChanged = syncNormalization(nset) ;
-  }
+  const bool nintChanged = syncNormalizationIfNeeded(nset);
 
   // Return value of object. Calculated if dirty, otherwise cached value is returned.
   if (isValueDirty() || nintChanged || _norm->isValueDirty()) {
@@ -458,35 +460,18 @@ const RooAbsReal* RooAbsPdf::getNormObj(const RooArgSet* nset, const RooArgSet* 
 /// selfNormalized() function, a unit normalization is always constructed.
 
 bool RooAbsPdf::syncNormalization(const RooArgSet *nset, bool adjustProxies) const
-{
+try {
    setActiveNormSet(nset);
 
-   // Check if data sets are identical
-   CacheElem *cache = static_cast<CacheElem *>(_normMgr.getObj(nset));
-   if (cache) {
-
-      bool nintChanged = (_norm != cache->_norm.get());
+   // The manager matches sets by content, but proxies need the actual instance.
+   auto *cache = static_cast<CacheElem *>(_normMgr.getObj(nset));
+   const bool changed = !cache || _norm != cache->_norm.get();
+   if (cache)
       _norm = cache->_norm.get();
-
-      // In the past, this condition read `if (nintChanged && adjustProxies)`.
-      // However, the cache checks if the nset was already cached **by content**,
-      // and not by RooArgSet instance! So it can happen that the normalization
-      // set object is different, but the integral object is the same, in which
-      // case it would be wrong to not adjust the proxies. They always have to be
-      // adjusted when the nset changed, which is always the case when
-      // `syncNormalization()` is called.
-      if (adjustProxies) {
-         // Update dataset pointers of proxies
-         const_cast<RooAbsPdf *>(this)->setProxyNormSet(nset);
-      }
-
-      return nintChanged;
-   }
-
-   // Update dataset pointers of proxies
-   if (adjustProxies) {
+   if (adjustProxies)
       const_cast<RooAbsPdf *>(this)->setProxyNormSet(nset);
-   }
+   if (cache)
+      return changed;
 
    RooArgSet depList;
    getObservables(nset, depList);
@@ -502,28 +487,23 @@ bool RooAbsPdf::syncNormalization(const RooArgSet *nset, bool adjustProxies) con
       }
    }
 
-   // Destroy old normalization & create new
+   // Keep ownership until the integral has been successfully evaluated.
+   std::unique_ptr<RooAbsReal> normInt;
    if (selfNormalized() || depList.empty()) {
       auto ntitle = std::string(GetTitle()) + " Unit Normalization";
       auto nname = std::string(GetName()) + "_UnitNorm";
-      _norm = new RooRealVar(nname.c_str(), ntitle.c_str(), 1);
+      normInt = std::make_unique<RooRealVar>(nname.c_str(), ntitle.c_str(), 1);
    } else {
       const char *nr = (_normRangeOverride.Length() > 0 ? _normRangeOverride.Data()
                                                         : (_normRange.Length() > 0 ? _normRange.Data() : nullptr));
 
-      //     std::cout << "RooAbsPdf::syncNormalization(" << GetName() << ") rangeName for normalization is " <<
-      //     (nr?nr:"<null>") << std::endl ;
-      RooAbsReal *normInt;
       {
-         // Normalization is always over all pdf components. Overriding the global
-         // component selection temporarily makes all RooRealIntegrals created during
-         // that time always include all components.
+         // The normalization must include all components, even when plotting a subset.
          GlobalSelectComponentRAII selCompRAII(true);
-         normInt = std::unique_ptr<RooAbsReal>{createIntegral(depList, *getIntegratorConfig(), nr)}.release();
+         normInt = std::unique_ptr<RooAbsReal>{createIntegral(depList, *getIntegratorConfig(), nr)};
       }
-      static_cast<RooRealIntegral *>(normInt)->setAllowComponentSelection(false);
+      static_cast<RooRealIntegral *>(normInt.get())->setAllowComponentSelection(false);
       normInt->getVal();
-      //     std::cout << "resulting normInt = " << normInt->GetName() << std::endl ;
 
       const char *cacheParamsStr = getStringAttribute("CACHEPARAMINT");
       if (cacheParamsStr && strlen(cacheParamsStr)) {
@@ -538,29 +518,25 @@ bool RooAbsPdf::syncNormalization(const RooArgSet *nset, bool adjustProxies) con
                              << " as a function of " << cacheParams << " in range " << (nr ? nr : "<default>")
                              << std::endl;
             std::string name = normInt->GetName() + ("_CACHE_[" + cacheParams.contentsString()) + "]";
-            RooCachedReal *cachedIntegral = new RooCachedReal(name.c_str(), name.c_str(), *normInt, cacheParams);
+            auto cachedIntegral = std::make_unique<RooCachedReal>(name.c_str(), name.c_str(), *normInt, cacheParams);
             cachedIntegral->setInterpolationOrder(2);
-            cachedIntegral->addOwnedComponents(*normInt);
             cachedIntegral->setCacheSource(true);
-            if (normInt->operMode() == ADirty) {
+            if (normInt->operMode() == ADirty)
                cachedIntegral->setOperMode(ADirty);
-            }
-            normInt = cachedIntegral;
+            cachedIntegral->addOwnedComponents(std::move(normInt));
+            normInt = std::move(cachedIntegral);
          }
       }
-      _norm = normInt;
    }
 
-   // Register new normalization with manager (takes ownership)
-   cache = new CacheElem(*_norm);
-   _normMgr.setObj(nset, cache);
-
-   //   std::cout << "making new object " << _norm->GetName() << std::endl ;
-
+   const auto index = _normMgr.setObj(nset, new CacheElem(*normInt.release()));
+   _norm = static_cast<CacheElem *>(_normMgr.getObjByIndex(index))->_norm.get();
    return true;
+} catch (...) {
+   // Never reuse the previous integral with a partially synchronized set.
+   invalidateNormalization();
+   throw;
 }
-
-
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Reset error counter to given value, limiting the number
@@ -2743,14 +2719,7 @@ bool RooAbsPdf::redirectServersHook(const RooAbsCollection & newServerList, bool
   // normalization sets are most likely invalid.
   _normMgr.sterilize();
 
-  // Object is own by _normCacheManager that will delete object as soon as cache
-  // is sterilized by server redirect
-  _norm = nullptr ;
-
-  // Similar to the situation with the normalization integral above: if a
-  // server is redirected, the cached normalization set might not point to
-  // the right observables anymore. We need to reset it.
-  setActiveNormSet(nullptr);
+  invalidateNormalization();
   return RooAbsReal::redirectServersHook(newServerList, mustReplaceAll, nameChange, isRecursiveStep);
 }
 

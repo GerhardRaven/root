@@ -505,8 +505,12 @@ protected:
    template <class T>
    auto beginEvaluation(T &cache, CacheUpdate update) const
    {
-      return [this, &cache, update, value = _lastValueGeneration, shape = _lastShapeGeneration,
-              canClear = tracksDirtyState()](T result) {
+      // Forced evaluations see temporary inputs and can miss later notifications.
+      // Even a clean cache on entry must be refreshed when tracking resumes.
+      const bool canClear = tracksDirtyState();
+      if (!canClear && _operMode != AClean)
+         _valueDirty = true;
+      return [this, &cache, update, value = _lastValueGeneration, shape = _lastShapeGeneration, canClear](T result) {
          cache = result;
          if (!canClear || !tracksDirtyState())
             return;
