@@ -58,7 +58,6 @@ Various methods are available to control verbosity or profiling.
 #include "RooFit/MultiProcess/ProcessTimer.h"
 #endif
 
-
 #include <Math/Minimizer.h>
 #include <TGraph.h>
 #include <TMarker.h>

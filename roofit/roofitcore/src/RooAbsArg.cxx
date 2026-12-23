@@ -790,101 +790,61 @@ bool RooAbsArg::observableOverlaps(const RooArgSet *nset, const RooAbsArg &testA
    return testArg.dependsOn(*std::unique_ptr<RooArgSet>{getObservables(nset)});
 }
 
-/// Mark this object as having changed its value, and propagate this status
-/// change to all of our clients. If the object is not in automatic dirty
-/// state propagation mode, this call has no effect.
-
-void RooAbsArg::setValueDirty(const RooAbsArg *source)
+namespace {
+// One ID per notification, not per fit step: a client may have been read
+// between two changes to an already dirty server. Zero disables deduplication
+// permanently on counter exhaustion, so an old ID can never suppress a visit.
+ULong64_t nextGeneration()
 {
-   if (_clientListValue.empty()) {
-      if (_operMode == Auto && !_inhibitDirty)
-         _valueDirty = true;
-      return;
-   }
-
-   // A graph can move between threads. Use one process-wide sequence, not one per thread.
-   // Reserve zero for ordinary traversal if the sequence ever wraps.
    static std::atomic<ULong64_t> next{1};
    auto generation = next.load(std::memory_order_relaxed);
    while (generation && !next.compare_exchange_weak(generation, generation + 1, std::memory_order_relaxed)) {
    }
-   propagateValueDirty(source, generation);
+   return generation;
 }
+} // namespace
 
-void RooAbsArg::propagateValueDirty(const RooAbsArg *source, ULong64_t generation)
+/// Invalidate this value and its value clients in automatic mode.
+void RooAbsArg::setValueDirty(const RooAbsArg *source)
 {
-   if (_operMode != Auto || _inhibitDirty)
-      return;
-
-   // Handle no-propagation scenarios first
-   if (_clientListValue.empty()) {
-      _valueDirty = true;
-      return;
-   }
-
-   // Cyclical dependency interception
-   if (source == nullptr) {
-      source = this;
-   } else if (source == this) {
-      // Cyclical dependency, abort
-      coutE(LinkStateMgmt) << "RooAbsArg::setValueDirty(" << GetName()
-                           << "): cyclical dependency detected, source = " << source->GetName() << std::endl;
-      // assert(0) ;
-      return;
-   }
-
-   // Only joins can be reached along multiple paths. A dirty server can have clean
-   // clients, so skip repeated visits within this notification, not across changes.
-   if (generation && !_verboseDirty && _serverList.size() > 1) {
-      if (_lastValueGeneration == generation)
-         return;
-      _lastValueGeneration = generation;
-   }
-
-   if (_verboseDirty) {
-      cxcoutD(LinkStateMgmt) << "RooAbsArg::setValueDirty(" << (source ? source->GetName() : "self") << "->"
-                             << GetName() << "," << this << "): dirty flag " << (_valueDirty ? "already " : "")
-                             << "raised" << std::endl;
-   }
-
-   _valueDirty = true;
-
-   for (auto client : _clientListValue) {
-      client->propagateValueDirty(source, generation);
-   }
+   propagate(Change::Value, source, nextGeneration());
 }
 
-/// Mark this object as having changed its shape, and propagate this status
-/// change to all of our clients.
-
+/// Invalidate this shape and both the shapes and values of shape clients.
 void RooAbsArg::setShapeDirty(const RooAbsArg *source)
 {
-   if (_verboseDirty) {
-      cxcoutD(LinkStateMgmt) << "RooAbsArg::setShapeDirty(" << GetName() << "): dirty flag "
-                             << (_shapeDirty ? "already " : "") << "raised" << std::endl;
-   }
+   propagate(Change::Shape, source, nextGeneration());
+}
 
-   if (_clientListShape.empty()) {
-      _shapeDirty = true;
+void RooAbsArg::propagate(Change kind, const RooAbsArg *source, ULong64_t generation)
+{
+   if (kind == Change::Value && (_operMode != Auto || _inhibitDirty))
+      return;
+   if (source == this) {
+      coutE(LinkStateMgmt) << "Cyclical dependency at " << GetName() << std::endl;
       return;
    }
-
-   // Set 'dirty' shape state for this object and propagate flag to all its clients
-   if (source == nullptr) {
+   if (!source)
       source = this;
-   } else if (source == this) {
-      // Cyclical dependency, abort
-      coutE(LinkStateMgmt) << "RooAbsArg::setShapeDirty(" << GetName() << "): cyclical dependency detected"
-                           << std::endl;
+   const bool shape = kind == Change::Shape;
+   auto &last = shape ? _lastShapeGeneration : _lastValueGeneration;
+   if (generation && !_verboseDirty && last == generation)
       return;
-   }
-
-   // Propagate dirty flag to all clients if this is a down->up transition
-   _shapeDirty = true;
-
-   for (auto client : _clientListShape) {
-      client->setShapeDirty(source);
-      client->setValueDirty(source);
+   // Even without deduplication, a change during evaluation must be visible.
+   last = generation ? generation : last + 1;
+   if (_verboseDirty)
+      cxcoutD(LinkStateMgmt) << (shape ? "Shape" : "Value") << " change " << generation << ": " << source->GetName()
+                             << " -> " << GetName() << std::endl;
+   if (shape) {
+      _shapeDirty = true;
+      for (auto *client : _clientListShape) {
+         client->propagate(Change::Shape, source, generation);
+         client->propagate(Change::Value, source, generation);
+      }
+   } else {
+      _valueDirty = true;
+      for (auto *client : _clientListValue)
+         client->propagate(Change::Value, source, generation);
    }
 }
 

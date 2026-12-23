@@ -531,19 +531,20 @@ double RooAddPdf::getValV(const RooArgSet* normSet) const
 
   // Do running sum of coef/pdf pairs, calculate lastCoef.
   if (isValueDirty() || nsetChanged) {
-    _value = 0.0;
+     const auto start = generation();
+     _value = 0.0;
 
-    for (unsigned int i=0; i < _pdfList.size(); ++i) {
-      auto& pdf = static_cast<RooAbsPdf&>(_pdfList[i]);
-      double snormVal = 1.;
-      snormVal = cache->suppNormVal(i);
+     for (unsigned int i = 0; i < _pdfList.size(); ++i) {
+        auto &pdf = static_cast<RooAbsPdf &>(_pdfList[i]);
+        double snormVal = 1.;
+        snormVal = cache->suppNormVal(i);
 
-      double pdfVal = pdf.getVal(nset);
-      if (pdf.isSelectedComp()) {
-        _value += pdfVal*_coefCache[i]/snormVal;
-      }
-    }
-    clearValueAndShapeDirty();
+        double pdfVal = pdf.getVal(nset);
+        if (pdf.isSelectedComp()) {
+           _value += pdfVal * _coefCache[i] / snormVal;
+        }
+     }
+     acknowledge(start);
   }
 
   return _value;

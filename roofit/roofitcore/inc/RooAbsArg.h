@@ -328,66 +328,29 @@ public:
    optimizeCacheMode(const RooArgSet &observables, RooArgSet &optimizedNodes, RooLinkedList &processedNodes);
 
    // Dirty state accessor
-   inline bool isShapeDirty() const
-   {
-      // Return true is shape has been invalidated by server value change
-      return isDerived() ? _shapeDirty : false;
-   }
+   inline bool isShapeDirty() const { return _shapeDirty && isDerived(); }
 
    inline bool isValueDirty() const
    {
-      // Returns true of value has been invalidated by server value change
-      if (inhibitDirty())
-         return true;
-      switch (_operMode) {
-      case AClean: return false;
-      case ADirty: return true;
-      case Auto:
-         if (_valueDirty)
-            return isDerived();
-         return false;
-      }
-      return true; // we should never get here
+      return inhibitDirty() || _operMode == ADirty || (_operMode == Auto && _valueDirty && isDerived());
    }
+
+   inline bool isValueOrShapeDirty() const { return isValueDirty() || (_operMode == Auto && isShapeDirty()); }
 
    inline bool isValueDirtyAndClear() const
    {
-      // Returns true of value has been invalidated by server value change
-      if (inhibitDirty())
-         return true;
-      switch (_operMode) {
-      case AClean: return false;
-      case ADirty: return true;
-      case Auto:
-         if (_valueDirty) {
-            _valueDirty = false;
-            return isDerived();
-         }
-         return false;
-      }
-      return true; // But we should never get here
+      const bool result = isValueDirty();
+      if (_operMode == Auto && !inhibitDirty())
+         clearValueDirty();
+      return result;
    }
 
    inline bool isValueOrShapeDirtyAndClear() const
    {
-      // Returns true of value has been invalidated by server value change
-
-      if (inhibitDirty())
-         return true;
-      switch (_operMode) {
-      case AClean: return false;
-      case ADirty: return true;
-      case Auto:
-         if (_valueDirty || _shapeDirty) {
-            _shapeDirty = false;
-            _valueDirty = false;
-            return isDerived();
-         }
-         _shapeDirty = false;
-         _valueDirty = false;
-         return false;
-      }
-      return true; // But we should never get here
+      const bool result = isValueOrShapeDirty();
+      if (_operMode == Auto && !inhibitDirty())
+         clearValueAndShapeDirty();
+      return result;
    }
 
    // Cache management
@@ -532,6 +495,24 @@ protected:
       _shapeDirty = false;
    }
 
+   struct Generation {
+      ULong64_t value, shape;
+   };
+   Generation generation() const { return {_lastValueGeneration, _lastShapeGeneration}; }
+
+   // A successful evaluation only consumes changes that it started with.
+   void acknowledgeValue(ULong64_t start) const
+   {
+      if (start == _lastValueGeneration)
+         clearValueDirty();
+   }
+   void acknowledge(Generation start) const
+   {
+      acknowledgeValue(start.value);
+      if (start.shape == _lastShapeGeneration)
+         clearShapeDirty();
+   }
+
    void clearValueDirty() const { _valueDirty = false; }
    void clearShapeDirty() const { _shapeDirty = false; }
 
@@ -644,6 +625,7 @@ protected:
    RooArgSet *_ownedComponents = nullptr; ///<! Set of owned component
 
    ULong64_t _lastValueGeneration = 0; ///<! Last value notification propagated to clients
+   ULong64_t _lastShapeGeneration = 0; ///<! A shape edge and a value edge may reach the same node.
 
    RooExpensiveObjectCache *_eocache{nullptr}; ///<! Pointer to global cache manager for expensive components.
 
@@ -668,7 +650,11 @@ public:
    /// \endcond
 
 private:
-   void propagateValueDirty(const RooAbsArg *source, ULong64_t generation);
+   enum class Change {
+      Value,
+      Shape
+   };
+   void propagate(Change kind, const RooAbsArg *source, ULong64_t generation);
    void substituteServer(RooAbsArg *oldServer, RooAbsArg *newServer);
    bool
    callRedirectServersHook(RooAbsCollection const &newSet, bool mustReplaceAll, bool nameChange, bool isRecursionStep);
