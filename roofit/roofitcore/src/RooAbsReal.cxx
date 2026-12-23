@@ -296,9 +296,10 @@ double RooAbsReal::getValV(const RooArgSet* nset) const
     _lastNormSetId = nset->uniqueId().value();
   }
 
-  if (isValueDirtyAndClear()) {
-    _value = traceEval(nullptr) ;
-    //     clearValueDirty() ;
+  if (isValueDirty()) {
+     const auto start = _lastValueGeneration;
+     _value = traceEval(nullptr);
+     acknowledgeValue(start);
   }
 
   return hideOffset() ? _value + offset() : _value;

@@ -314,16 +314,17 @@ double RooAbsPdf::getValV(const RooArgSet* nset) const
 
   // Return value of object. Calculated if dirty, otherwise cached value is returned.
   if (isValueDirty() || nintChanged || _norm->isValueDirty()) {
+     const auto start = generation();
 
-    // Evaluate numerator
-    const double rawVal = evaluate();
+     // Evaluate numerator
+     const double rawVal = evaluate();
 
-    // Evaluate denominator
-    const double normVal = _norm->getVal();
+     // Evaluate denominator
+     const double normVal = _norm->getVal();
 
-    _value = RooFit::Detail::normalizeWithNaNPacking(*this, rawVal, normVal);
+     _value = RooFit::Detail::normalizeWithNaNPacking(*this, rawVal, normVal);
 
-    clearValueAndShapeDirty();
+     acknowledge(start);
   }
 
   return _value ;

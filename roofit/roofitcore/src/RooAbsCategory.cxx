@@ -119,9 +119,9 @@ RooAbsCategory::~RooAbsCategory()
 RooAbsCategory::value_type RooAbsCategory::getCurrentIndex() const
 {
   if (isValueDirty() || isShapeDirty()) {
-    _currentIndex = evaluate();
-
-    clearValueDirty() ;
+     const auto start = _lastValueGeneration;
+     _currentIndex = evaluate();
+     acknowledgeValue(start);
   }
 
   return _currentIndex;

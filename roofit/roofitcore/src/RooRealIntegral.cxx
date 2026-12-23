@@ -824,8 +824,10 @@ double RooRealIntegral::getValV(const RooArgSet* nset) const
     _lastNormSetId = nset->uniqueId().value();
   }
 
-  if (isValueOrShapeDirtyAndClear()) {
-    _value = traceEval(nset) ;
+  if (isValueOrShapeDirty()) {
+     const auto start = generation();
+     _value = traceEval(nset);
+     acknowledge(start);
   }
 
   return _value ;
