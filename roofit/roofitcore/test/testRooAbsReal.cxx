@@ -27,6 +27,104 @@
 
 #include <cmath>
 #include <memory>
+#include <stdexcept>
+
+namespace {
+class ChangingPdf final : public RooAbsPdf {
+public:
+   ChangingPdf(const char *name, RooRealVar &x) : RooAbsPdf(name, ""), _x(x) { addServer(x); }
+   TObject *clone(const char *name) const override { return new ChangingPdf(name, _x); }
+   bool selfNormalized() const override { return true; }
+   bool changeInput = false;
+   bool invalidateSelf = false;
+   mutable int evaluations = 0;
+
+private:
+   double evaluate() const override
+   {
+      const double result = 1. + _x.getVal();
+      if (++evaluations == 1) {
+         if (changeInput)
+            _x.setVal(0.75);
+         if (invalidateSelf)
+            const_cast<ChangingPdf *>(this)->setValueDirty();
+      }
+      return result;
+   }
+   RooRealVar &_x;
+};
+} // namespace
+
+TEST(RooAbsReal, InvalidationDuringEvaluation)
+{
+   RooRealVar x("x", "", 0.25, 0., 1.);
+   RooArgSet obs{x};
+   ChangingPdf pdf("pdf", x), sibling("sibling", x);
+   EXPECT_DOUBLE_EQ(sibling.getVal(obs), 1.25);
+   pdf.changeInput = true;
+   EXPECT_DOUBLE_EQ(pdf.getVal(obs), 1.25);
+   EXPECT_DOUBLE_EQ(pdf.getVal(obs), 1.75);
+   EXPECT_DOUBLE_EQ(pdf.getVal(obs), 1.75);
+   EXPECT_EQ(pdf.evaluations, 2);
+   EXPECT_TRUE(sibling.isValueDirty());
+   EXPECT_DOUBLE_EQ(sibling.getVal(obs), 1.75);
+}
+
+TEST(RooAbsReal, InvalidationWithoutClients)
+{
+   RooRealVar x("x", "", 0.25, 0., 1.);
+   RooArgSet obs{x};
+   ChangingPdf pdf("pdf", x);
+   pdf.invalidateSelf = true;
+   for (int i = 0; i < 3; ++i)
+      EXPECT_DOUBLE_EQ(pdf.getVal(obs), 1.25);
+   EXPECT_EQ(pdf.evaluations, 2);
+}
+
+TEST(RooAbsReal, RetryAfterEvaluationThrows)
+{
+   struct Retry : RooAbsReal {
+      Retry(RooRealVar &x) : RooAbsReal("retry", "") { addServer(x); }
+      TObject *clone(const char *) const override { return nullptr; }
+      mutable int calls = 0;
+      double evaluate() const override
+      {
+         if (++calls == 1)
+            throw std::runtime_error("first evaluation failed");
+         return 42.;
+      }
+   };
+   RooRealVar x("x", "", 0., 1.);
+   Retry retry(x);
+   EXPECT_THROW(retry.getVal(), std::runtime_error);
+   EXPECT_DOUBLE_EQ(retry.getVal(), 42.);
+   EXPECT_DOUBLE_EQ(retry.getVal(), 42.);
+   EXPECT_EQ(retry.calls, 2);
+}
+
+TEST(RooAbsReal, MixedShapeAndValuePaths)
+{
+   struct Node : RooAbsReal {
+      Node(const char *name, RooAbsArg &arg, bool value) : RooAbsReal(name, "") { addServer(arg, value, !value); }
+      TObject *clone(const char *) const override { return nullptr; }
+      double evaluate() const override { return 1.; }
+   };
+   for (bool valueFirst : {false, true}) {
+      RooRealVar x("x", "", 0., 1.);
+      Node left("left", x, false), right("right", x, false);
+      Node join("join", left, valueFirst);
+      join.addServer(right, !valueFirst, valueFirst);
+      Node top("top", join, true);
+      join.isValueOrShapeDirtyAndClear();
+      top.isValueOrShapeDirtyAndClear();
+      x.setShapeDirty();
+      EXPECT_TRUE(join.isShapeDirty());
+      EXPECT_TRUE(join.isValueDirty());
+      EXPECT_TRUE(top.isValueDirtyAndClear());
+      x.setShapeDirty();
+      EXPECT_TRUE(top.isValueDirty());
+   }
+}
 
 // ROOT-6882: Cannot read from ULong64_t branches.
 TEST(RooAbsReal, ReadFromTree)
