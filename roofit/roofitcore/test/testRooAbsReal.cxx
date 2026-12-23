@@ -25,6 +25,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cmath>
 #include <memory>
 #include <stdexcept>
@@ -123,6 +124,70 @@ TEST(RooAbsReal, MixedShapeAndValuePaths)
       EXPECT_TRUE(top.isValueDirtyAndClear());
       x.setShapeDirty();
       EXPECT_TRUE(top.isValueDirty());
+   }
+}
+
+namespace {
+struct DirtyProbe final : RooAbsReal {
+   explicit DirtyProbe(const char *name) : RooAbsReal(name, "") {}
+   TObject *clone(const char *) const override { return nullptr; }
+   double evaluate() const override { return 1.; }
+   void reset() { clearValueAndShapeDirty(); }
+   unsigned state() const { return unsigned(_valueDirty) + 2 * unsigned(_shapeDirty); }
+};
+} // namespace
+
+// Construct dependencies in either order. Compute expected results by gathering
+// inputs in topological order, independently of RooFit's recursive notification.
+TEST(RooAbsReal, DirtyPropagationOnFourNodeGraphs)
+{
+   constexpr unsigned value = 1, shape = 2;
+   // Six possible forward edges, each absent, value, shape or both.
+   for (unsigned graph = 0; graph < 4096; ++graph) {
+      for (bool reverse : {false, true}) {
+         DirtyProbe a("a"), b("b"), c("c"), d("d");
+         std::array<DirtyProbe *, 4> nodes{&a, &b, &c, &d};
+         unsigned edge[4][4]{};
+         unsigned packed = graph;
+         for (int j = 1; j < 4; ++j)
+            for (int i = 0; i < j; ++i) {
+               edge[i][j] = packed & 3;
+               packed >>= 2;
+            }
+         for (int k = 1; k < 4; ++k) {
+            int j = reverse ? 4 - k : k;
+            for (int i = 0; i < j; ++i)
+               if (auto e = edge[i][j])
+                  nodes[j]->addServer(*nodes[i], e & value, e & shape);
+         }
+         for (unsigned blocked = 0; blocked < 16; ++blocked) {
+            for (int j = 0; j < 4; ++j)
+               nodes[j]->setOperMode((blocked >> j) & 1 ? RooAbsArg::AClean : RooAbsArg::Auto);
+            for (unsigned request : {value, shape, value | shape}) {
+               for (auto *n : nodes)
+                  n->reset();
+               if (request & value)
+                  a.setValueDirty();
+               if (request & shape)
+                  a.setShapeDirty();
+               unsigned expected[4]{request};
+               for (int j = 0; j < 4; ++j) {
+                  for (int i = 0; i < j; ++i) {
+                     const auto incoming = edge[i][j] & expected[i];
+                     if (incoming & value)
+                        expected[j] |= value;
+                     if (incoming & shape)
+                        expected[j] |= value | shape;
+                  }
+                  if ((blocked >> j) & 1)
+                     expected[j] &= ~value;
+                  ASSERT_EQ(nodes[j]->state(), expected[j])
+                     << "graph=" << graph << " reverse=" << reverse << " blocked=" << blocked << " request=" << request
+                     << " node=" << j;
+               }
+            }
+         }
+      }
    }
 }
 
