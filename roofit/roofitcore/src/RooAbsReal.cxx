@@ -297,9 +297,8 @@ double RooAbsReal::getValV(const RooArgSet* nset) const
   }
 
   if (isValueDirty()) {
-     const auto start = _lastValueGeneration;
-     _value = traceEval(nullptr);
-     acknowledgeValue(start);
+     auto commit = beginEvaluation(_value, CacheUpdate::Value);
+     commit(traceEval(nullptr));
   }
 
   return hideOffset() ? _value + offset() : _value;
@@ -4168,7 +4167,7 @@ void RooAbsReal::doEval(RooFit::EvalContext & ctx) const
       for (auto& serverData : _servers) {
         serverData.server->setCachedValue(serverData.oldValue, true);
         serverData.invalidateIntegralCaches();
-        serverData.server->setOperMode(serverData.oldOperMode);
+        serverData.server->setOperMode(serverData.oldOperMode, /*recurseADirty=*/false);
         serverData.server->_valueDirty = serverData.oldValueDirty;
         serverData.server->_shapeDirty = serverData.oldShapeDirty;
       }

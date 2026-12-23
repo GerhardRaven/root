@@ -825,9 +825,8 @@ double RooRealIntegral::getValV(const RooArgSet* nset) const
   }
 
   if (isValueOrShapeDirty()) {
-     const auto start = generation();
-     _value = traceEval(nset);
-     acknowledge(start);
+     auto commit = beginEvaluation(_value, CacheUpdate::ValueAndShape);
+     commit(traceEval(nset));
   }
 
   return _value ;

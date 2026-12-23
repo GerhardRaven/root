@@ -7,6 +7,7 @@
 #include <RooAddition.h>
 #include <RooBinning.h>
 #include <RooDataSet.h>
+#include <RooFit/Evaluator.h>
 #include <RooFitResult.h>
 #include <RooFormulaVar.h>
 #include <RooGaussian.h>
@@ -36,6 +37,8 @@ public:
    ChangingPdf(const char *name, RooRealVar &x) : RooAbsPdf(name, ""), _x(x) { addServer(x); }
    TObject *clone(const char *name) const override { return new ChangingPdf(name, _x); }
    bool selfNormalized() const override { return true; }
+   const RooArgSet *activeSet() const { return _normSet; }
+   bool fail = false;
    bool changeInput = false;
    bool invalidateSelf = false;
    mutable int evaluations = 0;
@@ -43,6 +46,8 @@ public:
 private:
    double evaluate() const override
    {
+      if (fail)
+         throw std::runtime_error("evaluation failed");
       const double result = 1. + _x.getVal();
       if (++evaluations == 1) {
          if (changeInput)
@@ -55,6 +60,88 @@ private:
    RooRealVar &_x;
 };
 } // namespace
+
+TEST(RooAbsReal, ForcedEvaluationPreservesPendingChange)
+{
+   for (bool global : {false, true}) {
+      SCOPED_TRACE(global);
+      RooRealVar x("x", "", 1., -5., 5.);
+      RooAddition y("y", "", {x});
+      EXPECT_DOUBLE_EQ(y.getVal(), 1.);
+      x.setVal(2.);
+      if (global)
+         RooAbsArg::setDirtyInhibit(true);
+      else
+         y.setOperMode(RooAbsArg::ADirty);
+      EXPECT_DOUBLE_EQ(y.getVal(), 2.);
+      x.setVal(3.);
+      if (global)
+         RooAbsArg::setDirtyInhibit(false);
+      else
+         y.setOperMode(RooAbsArg::Auto);
+      EXPECT_DOUBLE_EQ(y.getVal(), 3.);
+   }
+}
+
+TEST(RooAbsReal, ScalarFallbackRestoresOnlyItsServers)
+{
+   RooRealVar x("x", "", 0.25, 0., 1.);
+   ChangingPdf pdf("pdf", x);
+   RooAddition outside("outside", "", {x});
+   RooFit::Evaluator evaluator{pdf};
+   std::array<double, 2> rows{0.5, 0.75};
+   evaluator.setInput("x", rows, false);
+   x.setOperMode(RooAbsArg::ADirty, false);
+   outside.setOperMode(RooAbsArg::AClean);
+   auto values = evaluator.run();
+   ASSERT_EQ(values.size(), 2u);
+   EXPECT_DOUBLE_EQ(values[0], 1.5);
+   EXPECT_DOUBLE_EQ(values[1], 1.75);
+   EXPECT_DOUBLE_EQ(x.getVal(), 0.25);
+   EXPECT_EQ(x.operMode(), RooAbsArg::ADirty);
+   EXPECT_EQ(outside.operMode(), RooAbsArg::AClean);
+}
+
+TEST(RooAbsReal, InvalidationDuringCoefficientEvaluation)
+{
+   struct Fraction final : RooAbsReal {
+      RooRealVar &f;
+      Fraction(RooRealVar &v) : RooAbsReal("fraction", ""), f(v) { addServer(v); }
+      TObject *clone(const char *) const override { return nullptr; }
+      double evaluate() const override
+      {
+         const double value = f.getVal();
+         if (value == 0.25)
+            f.setVal(0.75);
+         return value;
+      }
+   };
+   RooRealVar x("x", "", 0., -10., 10.), f("f", "", 0.1, 0., 1.);
+   Fraction fraction(f);
+   RooGaussian a("a", "", x, 0., 1.), b("b", "", x, 3., 1.);
+   RooArgSet obs{x};
+   RooAddPdf pdf("pdf", "", {a, b}, {fraction});
+   auto expected = [&](double w) { return w * a.getVal(obs) + (1. - w) * b.getVal(obs); };
+   EXPECT_DOUBLE_EQ(pdf.getVal(obs), expected(0.1));
+   f.setVal(0.25);
+   EXPECT_DOUBLE_EQ(pdf.getVal(obs), expected(0.25));
+   EXPECT_DOUBLE_EQ(pdf.getVal(obs), expected(0.75));
+}
+
+TEST(RooAbsReal, RestoreNormalizationAfterException)
+{
+   RooRealVar x("x", "", 0.25, 0., 1.);
+   RooArgSet obs{x};
+   ChangingPdf pdf("pdf", x);
+   EXPECT_DOUBLE_EQ(pdf.getVal(obs), 1.25);
+   ASSERT_EQ(pdf.activeSet(), &obs);
+   pdf.fail = true;
+   EXPECT_THROW(pdf.getValV(nullptr), std::runtime_error);
+   EXPECT_EQ(pdf.activeSet(), &obs);
+   pdf.fail = false;
+   x.setVal(0.75);
+   EXPECT_DOUBLE_EQ(pdf.getVal(obs), 1.75);
+}
 
 TEST(RooAbsReal, InvalidationDuringEvaluation)
 {

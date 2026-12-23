@@ -297,12 +297,21 @@ double RooAbsPdf::getValV(const RooArgSet* nset) const
 
   // Special handling of case without normalization set (used in numeric integration of pdfs)
   if (!nset) {
-    RooArgSet const* tmp = _normSet ;
-    _normSet = nullptr ;
-    double val = evaluate() ;
-    _normSet = tmp ;
+     // Restore the saved identity without dereferencing a potentially expired set.
+     struct RestoreNormSet {
+        const RooAbsPdf &pdf;
+        const RooArgSet *set;
+        decltype(_normSetId) id;
+        ~RestoreNormSet()
+        {
+           pdf._normSet = set;
+           pdf._normSetId = id;
+        }
+     } restore{*this, _normSet, _normSetId};
+     setActiveNormSet(nullptr);
+     const double val = evaluate();
 
-    return TMath::IsNaN(val) ? 0. : val;
+     return TMath::IsNaN(val) ? 0. : val;
   }
 
 
@@ -314,17 +323,10 @@ double RooAbsPdf::getValV(const RooArgSet* nset) const
 
   // Return value of object. Calculated if dirty, otherwise cached value is returned.
   if (isValueDirty() || nintChanged || _norm->isValueDirty()) {
-     const auto start = generation();
-
-     // Evaluate numerator
+     auto commit = beginEvaluation(_value, CacheUpdate::ValueAndShape);
      const double rawVal = evaluate();
-
-     // Evaluate denominator
      const double normVal = _norm->getVal();
-
-     _value = RooFit::Detail::normalizeWithNaNPacking(*this, rawVal, normVal);
-
-     acknowledge(start);
+     commit(RooFit::Detail::normalizeWithNaNPacking(*this, rawVal, normVal));
   }
 
   return _value ;

@@ -767,15 +767,8 @@ void Evaluator::setOperMode(RooAbsArg *arg, RooAbsArg::OperMode opMode)
 // Change the operation modes of all RooAbsArgs in the computation graph.
 // The changes are reset when the returned RAII object goes out of scope.
 //
-// We also walk transitively through value clients of the nodes to cover any
-// node that RooAbsReal::doEval (the fallback scalar implementation) might
-// inadvertently propagate the ADirty mode to via its recursive restore: that
-// helper sets servers temporarily to AClean and then calls
-// setOperMode(oldOperMode) to restore, which recurses to value clients when
-// oldOperMode is ADirty. If we did not protect those clients here, any node
-// outside the computation graph that shares a fundamental (e.g. a parameter
-// like a RooRealVar) would be left permanently in ADirty after the first
-// minimization, dramatically slowing down later scalar evaluations.
+// ADirty also applies to transitive value clients, including clients shared
+// with other graphs. Record their original modes so they can be restored too.
 std::unique_ptr<ChangeOperModeRAII> Evaluator::setOperModes(RooAbsArg::OperMode opMode)
 {
    auto out = std::make_unique<ChangeOperModeRAII>();

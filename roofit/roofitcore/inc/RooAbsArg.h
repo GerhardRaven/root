@@ -340,7 +340,7 @@ public:
    inline bool isValueDirtyAndClear() const
    {
       const bool result = isValueDirty();
-      if (_operMode == Auto && !inhibitDirty())
+      if (tracksDirtyState())
          clearValueDirty();
       return result;
    }
@@ -348,7 +348,7 @@ public:
    inline bool isValueOrShapeDirtyAndClear() const
    {
       const bool result = isValueOrShapeDirty();
-      if (_operMode == Auto && !inhibitDirty())
+      if (tracksDirtyState())
          clearValueAndShapeDirty();
       return result;
    }
@@ -368,7 +368,7 @@ public:
    /// Mark the element dirty. This forces a re-evaluation when a value is requested.
    void setValueDirty()
    {
-      if (_operMode == Auto && !inhibitDirty())
+      if (tracksDirtyState())
          setValueDirty(nullptr);
    }
    /// Notify that a shape-like property (*e.g.* binning) has changed.
@@ -495,23 +495,29 @@ protected:
       _shapeDirty = false;
    }
 
-   struct Generation {
-      ULong64_t value, shape;
+   enum class CacheUpdate {
+      Value,
+      ValueAndShape
    };
-   Generation generation() const { return {_lastValueGeneration, _lastShapeGeneration}; }
 
-   // A successful evaluation only consumes changes that it started with.
-   void acknowledgeValue(ULong64_t start) const
+   // Snapshot before evaluating any inputs. Only commit a complete result, and
+   // never consume changes received during evaluation or while caching is disabled.
+   template <class T>
+   auto beginEvaluation(T &cache, CacheUpdate update) const
    {
-      if (start == _lastValueGeneration)
-         clearValueDirty();
+      return [this, &cache, update, value = _lastValueGeneration, shape = _lastShapeGeneration,
+              canClear = tracksDirtyState()](T result) {
+         cache = result;
+         if (!canClear || !tracksDirtyState())
+            return;
+         if (value == _lastValueGeneration)
+            clearValueDirty();
+         if (update == CacheUpdate::ValueAndShape && shape == _lastShapeGeneration)
+            clearShapeDirty();
+      };
    }
-   void acknowledge(Generation start) const
-   {
-      acknowledgeValue(start.value);
-      if (start.shape == _lastShapeGeneration)
-         clearShapeDirty();
-   }
+
+   bool tracksDirtyState() const { return _operMode == Auto && !inhibitDirty(); }
 
    void clearValueDirty() const { _valueDirty = false; }
    void clearShapeDirty() const { _shapeDirty = false; }
