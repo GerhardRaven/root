@@ -7,6 +7,7 @@
 #include <RooEffProd.h>
 #include <RooEfficiency.h>
 #include <RooExponential.h>
+#include <RooFit/Evaluator.h>
 #include <RooFitResult.h>
 #include <RooFormulaVar.h>
 #include <RooPolynomial.h>
@@ -17,6 +18,35 @@
 
 #include <cmath>
 #include <memory>
+#include <vector>
+
+TEST(RooEfficiency, BatchInputs)
+{
+   RooRealVar p("p", "p", 0.25, -2., 2.);
+   RooCategory cut("cut", "cut", {{"accept", 7}, {"reject", -3}});
+   cut.setLabel("accept");
+   RooEfficiency pdf("pdf", "pdf", p, cut, "accept");
+
+   // Include out-of-range efficiencies and non-boolean category indices.
+   std::vector<double> probabilities{-1., 0., 0.25, 0.75, 1., 2.};
+   std::vector<double> decisions{7., -3., 7., -3., -3., 7.};
+   auto check = [&](bool batchProb, bool batchCut, std::vector<double> const &expected) {
+      RooFit::Evaluator evaluator(pdf);
+      if (batchProb)
+         evaluator.setInput("p", probabilities, false);
+      if (batchCut)
+         evaluator.setInput("cut", decisions, false);
+      auto values = evaluator.run();
+      ASSERT_EQ(values.size(), expected.size());
+      for (std::size_t i = 0; i < values.size(); ++i)
+         EXPECT_DOUBLE_EQ(values[i], expected[i]) << "row " << i;
+   };
+
+   check(false, false, {0.25});
+   check(true, false, {0., 0., 0.25, 0.75, 1., 1.});
+   check(false, true, {0.25, 0.75, 0.25, 0.75, 0.75, 0.25});
+   check(true, true, {0., 1., 0.25, 0.25, 0., 1.});
+}
 
 /// The value of the efficiency pdf normalized over the acceptance category
 /// must reproduce the efficiency function for the "accept" state and its

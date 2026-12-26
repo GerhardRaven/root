@@ -42,6 +42,7 @@ protected:
 
   // Function evaluation
   double evaluate() const override ;
+  void doEval(RooFit::EvalContext &ctx) const override;
 
   RooCategoryProxy _cat ; ///< Accept/reject categort
   RooRealProxy _effFunc ; ///< Efficiency modeling function

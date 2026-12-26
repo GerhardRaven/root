@@ -32,8 +32,7 @@ F may have an arbitrary number of dependents and parameters
 #include "RooEfficiency.h"
 
 #include <RooFit/Detail/MathFuncs.h>
-
-
+#include <RooFit/EvalContext.h>
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Construct an N+1 dimensional efficiency p.d.f from an N-dimensional efficiency
@@ -69,6 +68,18 @@ double RooEfficiency::evaluate() const
 {
    const int sigCatIndex = _cat->lookupIndex(_sigCatName.Data());
    return RooFit::Detail::MathFuncs::efficiency(_effFunc, _cat, sigCatIndex);
+}
+
+void RooEfficiency::doEval(RooFit::EvalContext &ctx) const
+{
+   const int accepted = _cat->lookupIndex(_sigCatName.Data());
+   auto const eff = ctx.at(_effFunc);
+   auto const cat = ctx.at(_cat);
+   auto out = ctx.output();
+   for (std::size_t i = 0; i < out.size(); ++i) {
+      const auto index = static_cast<int>(cat[cat.size() == 1 ? 0 : i]);
+      out[i] = RooFit::Detail::MathFuncs::efficiency(eff[eff.size() == 1 ? 0 : i], index, accepted);
+   }
 }
 
 int RooEfficiency::getAnalyticalIntegral(RooArgSet &allVars, RooArgSet &analVars, const char * /*rangeName*/) const
