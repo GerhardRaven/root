@@ -1,5 +1,7 @@
+#include <atomic>
 #include <cstdio>
 #include <fstream>
+#include <future>
 
 #include <string>
 #include <thread>
@@ -12,6 +14,9 @@
 #include "TInterpreter.h"
 #include "TROOT.h"
 #include "TSystem.h"
+#ifdef __linux__
+#include "ScopedDynamicPath.hxx"
+#endif
 
 #if defined(_WIN32)
    const char *suffix = ".dll";
@@ -72,6 +77,44 @@ void remove_n_library_artifacts(const std::string &basename, unsigned int n)
       std::remove(library_pcm.c_str());
    }
 }
+
+#ifdef __linux__
+TEST(TClingLoadUnloadFile, ConcurrentDynamicPathReset)
+{
+   ROOT::EnableThreadSafety();
+   ScopedDynamicPath restore;
+   gSystem->SetDynamicPath(nullptr);
+   const std::string expected = gSystem->GetDynamicPath();
+   const std::string other(4096, 'x');
+   // Observe both publications deterministically, then race reads against resets.
+   std::promise<void> sawExplicit, reset, sawDefault;
+   std::atomic<bool> done{false};
+   gSystem->SetDynamicPath(other.c_str());
+   std::thread reader([&] {
+      EXPECT_EQ(gSystem->GetDynamicPath(), other);
+      sawExplicit.set_value();
+      reset.get_future().wait();
+      EXPECT_EQ(gSystem->GetDynamicPath(), expected);
+      sawDefault.set_value();
+      do {
+         const std::string path = gSystem->GetDynamicPath();
+         ASSERT_TRUE(path == expected || path == other);
+      } while (!done);
+   });
+   sawExplicit.get_future().wait();
+   gSystem->SetDynamicPath(nullptr);
+   reset.set_value();
+   sawDefault.get_future().wait();
+   for (int i = 0; i < 200; ++i) {
+      gSystem->SetDynamicPath(other.c_str());
+      gSystem->SetDynamicPath(nullptr);
+   }
+   done = true;
+   reader.join();
+   EXPECT_EQ(gSystem->GetDynamicPath(), expected);
+
+}
+#endif
 
 TEST(TClingLoadUnloadFile, ConcurrentLoadUnloadSameLib)
 {

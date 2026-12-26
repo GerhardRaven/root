@@ -44,6 +44,8 @@
 #include <map>
 #include <algorithm>
 #include <atomic>
+#include <string>
+#include <utility>
 
 #include <unistd.h>
 #include <cstdlib>
@@ -4396,7 +4398,7 @@ int TUnixSystem::UnixSend(int sock, const void *buffer, int length, int flag)
 //---- Dynamic Loading ---------------------------------------------------------
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Get shared library search path. Static utility function.
+/// Get shared library search path. Caller holds gSystemMutex.
 ///
 /// For repeated startups, ROOT_LDSYSPATH can supply a cached, colon-separated
 /// system search path, e.g. `export ROOT_LDSYSPATH="/opt/site libs:/usr/lib"`.
@@ -4405,37 +4407,21 @@ int TUnixSystem::UnixSend(int sock, const void *buffer, int length, int flag)
 static const char *DynamicPath(const char *newpath = nullptr, Bool_t reset = kFALSE)
 {
    static TString dynpath_full;
-   static std::atomic<bool> initialized(kFALSE);
-   static std::atomic<bool> seenCling(kFALSE);
-
-   // If we have not seen Cling but the result has been initialized and gCling
-   // is still nullptr, the result won't change.
-   if (newpath == nullptr && !reset && (seenCling || (initialized && gCling == nullptr)))
-      return dynpath_full;
-
-   R__LOCKGUARD2(gSystemMutex);
+   enum class PathState { Uninitialized, AwaitingCling, Ready };
+   static PathState state = PathState::Uninitialized;
 
    if (newpath) {
       dynpath_full = newpath;
-      // Don't erase the user given path at the next call.
-      initialized = kTRUE;
-      // We do not (otherwise) record whether the path was set automatically or
-      // whether it was set explicitly by the user. If the user set the path
-      // explicitly, we should never automatically over-ride the value; if
-      // seenCling stayed false, it would tell this routine that at the next
-      // call it should update the value (to insert the Cling provided parts)
-      // back to the default.
-      seenCling = kTRUE;
+      // An explicit path remains authoritative even if Cling starts later.
+      state = PathState::Ready;
       return dynpath_full;
    }
 
-   // Another thread might have updated this. Even-though this is executed at the
-   // start of the process, we might get there if the user is explicitly
-   // 'resetting' the value.
-   if (!reset && (seenCling || (initialized && gCling == nullptr)))
+   // Refresh the initial path once Cling becomes available.
+   if (!reset && (state == PathState::Ready || (state == PathState::AwaitingCling && !gCling)))
       return dynpath_full;
 
-   if (!initialized) {
+   if (state == PathState::Uninitialized) {
       // force one time initialization of gROOT before we start
       // (otherwise it might be done as a side effect of gEnv->GetValue and
       // TROOT's initialization will call this routine).
@@ -4445,7 +4431,7 @@ static const char *DynamicPath(const char *newpath = nullptr, Bool_t reset = kFA
    static TString dynpath_envpart;
    static TString dynpath_syspart;
 
-   if (reset || !initialized) {
+   if (reset || state == PathState::Uninitialized) {
 
       dynpath_envpart = gSystem->Getenv("ROOT_LIBRARY_PATH");
       TString rdynpath = gEnv->GetValue("Root.DynamicPath", nullptr);
@@ -4492,20 +4478,16 @@ static const char *DynamicPath(const char *newpath = nullptr, Bool_t reset = kFA
    #endif
    }
 
-   if (!initialized || (!seenCling && gCling)) {
-      dynpath_full = dynpath_envpart;
-      if (!dynpath_full.EndsWith(":")) dynpath_full += ":";
-      if (gCling) {
-         dynpath_full += gCling->GetSTLIncludePath();
-         if (!dynpath_full.EndsWith(":")) dynpath_full += ":";
-
-         seenCling = kTRUE;
-      }
-      dynpath_full += dynpath_syspart;
-      initialized = kTRUE;
-
-      if (gDebug > 0) std::cout << "dynpath = " << dynpath_full.Data() << std::endl;
+   TString path = dynpath_envpart;
+   if (!path.EndsWith(":")) path += ":";
+   if (gCling) {
+      path += gCling->GetSTLIncludePath();
+      if (!path.EndsWith(":")) path += ":";
    }
+   path += dynpath_syspart;
+   dynpath_full = std::move(path);
+   state = gCling ? PathState::Ready : PathState::AwaitingCling;
+   if (gDebug > 0) std::cout << "dynpath = " << dynpath_full.Data() << std::endl;
 
    return dynpath_full;
 }
@@ -4516,6 +4498,7 @@ static const char *DynamicPath(const char *newpath = nullptr, Bool_t reset = kFA
 void TUnixSystem::AddDynamicPath(const char *path)
 {
    if (path) {
+      R__LOCKGUARD2(gSystemMutex);
       TString oldpath = DynamicPath(nullptr, kFALSE);
       oldpath.Append(":");
       oldpath.Append(path);
@@ -4525,10 +4508,14 @@ void TUnixSystem::AddDynamicPath(const char *path)
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Return the dynamic path (used to find shared libraries).
+/// The snapshot remains valid until the next call on this thread or thread exit.
 
 const char *TUnixSystem::GetDynamicPath()
 {
-   return DynamicPath(nullptr, kFALSE);
+   R__LOCKGUARD2(gSystemMutex);
+   static thread_local std::string snapshot;
+   snapshot = DynamicPath();
+   return snapshot.c_str();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -4538,10 +4525,8 @@ const char *TUnixSystem::GetDynamicPath()
 
 void TUnixSystem::SetDynamicPath(const char *path)
 {
-   if (!path)
-      DynamicPath(nullptr, kTRUE);
-   else
-      DynamicPath(path);
+   R__LOCKGUARD2(gSystemMutex);
+   DynamicPath(path, path == nullptr);
 }
 
 ////////////////////////////////////////////////////////////////////////////////

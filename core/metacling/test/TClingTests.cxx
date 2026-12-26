@@ -4,11 +4,15 @@
 #include "TInterpreter.h"
 #include "TROOT.h"
 #include "TSystem.h"
+#ifdef __linux__
+#include "ScopedDynamicPath.hxx"
+#endif
 
 #include "gmock/gmock.h"
 
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 // FIXME: We should probably have such a facility in TCling.
@@ -46,6 +50,34 @@ struct CleanupRAII {
          cleanup();
    }
 } Cleanup;
+
+#ifdef __linux__
+TEST_F(TClingTests, DynamicPathSnapshotSurvivesAnotherThreadsUpdate)
+{
+   ScopedDynamicPath restore;
+   gSystem->SetDynamicPath("/first-path");
+   const char *snapshot = gSystem->GetDynamicPath();
+   std::thread writer([] {
+      gSystem->SetDynamicPath("/other-path");
+      EXPECT_STREQ(gSystem->GetDynamicPath(), "/other-path");
+   });
+   writer.join();
+   EXPECT_STREQ(snapshot, "/first-path");
+   EXPECT_STREQ(gSystem->GetDynamicPath(), "/other-path");
+
+}
+
+TEST_F(TClingTests, ResetDynamicPath)
+{
+   ScopedDynamicPath restore;
+   gSystem->SetDynamicPath("/explicit-test-path");
+   gSystem->SetDynamicPath(nullptr);
+   const std::string reset = gSystem->GetDynamicPath();
+
+   EXPECT_THAT(reset, ::testing::HasSubstr("/reset-test-path"));
+   EXPECT_THAT(reset, ::testing::Not(::testing::HasSubstr("/explicit-test-path")));
+}
+#endif
 
 TEST_F(TClingTests, GenerateDictionaryErrorHandling)
 {
