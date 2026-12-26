@@ -41,18 +41,27 @@ public:
 using cling::utils::parseSystemLibrarySearchPath;
 using cling::utils::runDiscoveryCommand;
 
-TEST(ClingDiscovery, FiltersOnlyPreloadAndReapsShell)
+TEST(ClingDiscovery, EmptyPreloadUsesOrdinaryPipe)
 {
    ScopedEnv preload("LD_PRELOAD", "");
+   auto result = runDiscoveryCommand("printf '%s' \"${LD_PRELOAD-unset}\"");
+   ASSERT_TRUE(result);
+   EXPECT_EQ(result.Status, 0);
+   EXPECT_TRUE(result.Output.empty());
+}
+
+TEST(ClingDiscovery, FiltersOnlyPreloadAndReapsShell)
+{
+   ScopedEnv preload("LD_PRELOAD", ":");
    ScopedEnv marker("LD_PRELOAD_MARKER", "retained");
-   ASSERT_STREQ(std::getenv("LD_PRELOAD"), "");
+   ASSERT_STREQ(std::getenv("LD_PRELOAD"), ":");
    auto result = runDiscoveryCommand("echo $$; printf '%s:%s' \"${LD_PRELOAD-unset}\" \"$LD_PRELOAD_MARKER\"");
    ASSERT_TRUE(result);
    EXPECT_EQ(result.Status, 0);
    auto pid = std::stoi(result.Output);
    ASSERT_GT(pid, 0);
    EXPECT_EQ(result.Output, std::to_string(pid) + "\nunset:retained");
-   EXPECT_STREQ(std::getenv("LD_PRELOAD"), "");
+   EXPECT_STREQ(std::getenv("LD_PRELOAD"), ":");
    const auto waited = waitpid(pid, nullptr, WNOHANG);
    const int error = errno;
    EXPECT_EQ(waited, -1);
@@ -68,7 +77,7 @@ TEST(ClingDiscovery, DoesNotKeepEarlierPipeOpen)
    const auto fd = fileno(writer.get());
    ASSERT_GT(fd, STDERR_FILENO);
    const auto command = "test ! -e /proc/self/fd/" + std::to_string(fd);
-   for (const char *value : {static_cast<const char *>(nullptr), ""}) {
+   for (const char *value : {static_cast<const char *>(nullptr), "", ":"}) {
       ScopedEnv preload("LD_PRELOAD", value);
       auto result = runDiscoveryCommand(command.c_str());
       ASSERT_TRUE(result) << result.Error;
@@ -78,40 +87,61 @@ TEST(ClingDiscovery, DoesNotKeepEarlierPipeOpen)
    EXPECT_EQ(std::fflush(writer.get()), 0);
 }
 
-TEST(ClingDiscovery, DescriptorScanHelperClosesInheritedDescriptor)
+// Leave space for CTest's inherited descriptors and opendir below the limit.
+// A libc that refuses a close above the soft limit must report that failure.
+static void checkDescriptorScan(rlim_t soft, rlim_t hard)
 {
-   // Exercise the scan directly, independently of libc and procfs availability.
-   ASSERT_EXIT(
-      {
-         int fd = open("/dev/null", O_WRONLY);
-         if (fd < 0 || dup2(fd, 3) < 0)
-            std::_Exit(1);
-         posix_spawn_file_actions_t actions;
-         if (posix_spawn_file_actions_init(&actions) ||
-             cling::utils::detail::closeOpenDescriptors(actions, 8))
-            std::_Exit(2);
-         char shell[] = "sh";
-         char option[] = "-c";
-         char check[] = "if ( : >&3 ) 2>/dev/null; then exit 1; fi";
-         char *args[4];
-         args[0] = shell;
-         args[1] = option;
-         args[2] = check;
-         args[3] = nullptr;
-         pid_t child;
-         int error = posix_spawn(&child, "/bin/sh", &actions, nullptr, args, environ);
-         posix_spawn_file_actions_destroy(&actions);
-         int status;
-         if (error || waitpid(child, &status, 0) != child || status || fcntl(3, F_GETFD) < 0)
-            std::_Exit(3);
-         std::_Exit(0);
-      },
-      ::testing::ExitedWithCode(0), "");
+   int fd = open("/dev/null", O_WRONLY);
+   if (fd < 0 || dup2(fd, 64) < 0)
+      std::_Exit(1);
+   if (fd != 64)
+      close(fd);
+   rlimit limits{soft, hard};
+   if (setrlimit(RLIMIT_NOFILE, &limits))
+      std::_Exit(2);
+   posix_spawn_file_actions_t actions;
+   if (posix_spawn_file_actions_init(&actions))
+      std::_Exit(3);
+   int error = cling::utils::detail::closeListedDescriptors(actions);
+   if (soft <= 64 && error == EBADF && fcntl(64, F_GETFD) == 0)
+      std::_Exit(0);
+   if (error)
+      std::_Exit(4);
+   char shell[] = "sh", option[] = "-c", check[] = "test ! -e /proc/self/fd/64";
+   char *args[] = {shell, option, check, nullptr};
+   pid_t child;
+   error = posix_spawn(&child, "/bin/sh", &actions, nullptr, args, environ);
+   posix_spawn_file_actions_destroy(&actions);
+   int status;
+   if (error || waitpid(child, &status, 0) != child || status || fcntl(64, F_GETFD) < 0)
+      std::_Exit(5);
+   std::_Exit(0);
+}
+
+TEST(ClingDiscovery, MissingDescriptorListPreventsSpawn)
+{
+   posix_spawn_file_actions_t actions;
+   ASSERT_EQ(posix_spawn_file_actions_init(&actions), 0);
+   EXPECT_EQ(cling::utils::detail::closeListedDescriptors(actions, ""), ENOENT);
+   posix_spawn_file_actions_destroy(&actions);
+}
+
+TEST(ClingDiscovery, DescriptorListingIncludesDescriptorsAboveBothLimits)
+{
+   if (access("/proc/self/fd", R_OK))
+      GTEST_SKIP() << "Descriptor listing requires procfs";
+   rlimit limits{};
+   ASSERT_EQ(getrlimit(RLIMIT_NOFILE, &limits), 0);
+   if (limits.rlim_cur <= 64 || limits.rlim_max < 96)
+      GTEST_SKIP() << "Need descriptor 64 and a hard limit of at least 96";
+   ASSERT_EXIT(checkDescriptorScan(96, 96), ::testing::ExitedWithCode(0), "");
+   ASSERT_EXIT(checkDescriptorScan(48, 96), ::testing::ExitedWithCode(0), "");
+   ASSERT_EXIT(checkDescriptorScan(48, 48), ::testing::ExitedWithCode(0), "");
 }
 
 TEST(ClingDiscovery, OutputAndExitStatus)
 {
-   for (const char *value : {static_cast<const char *>(nullptr), ""}) {
+   for (const char *value : {static_cast<const char *>(nullptr), "", ":"}) {
       ScopedEnv preload("LD_PRELOAD", value);
       auto empty = runDiscoveryCommand(":");
       ASSERT_TRUE(empty);
@@ -134,7 +164,7 @@ TEST(ClingDiscovery, KeepsOutputWhenChildIsAutomaticallyReaped)
          if (std::signal(SIGCHLD, SIG_IGN) == SIG_ERR)
             std::_Exit(1);
          for (bool filtered : {false, true}) {
-            ScopedEnv preload("LD_PRELOAD", filtered ? "" : nullptr);
+            ScopedEnv preload("LD_PRELOAD", filtered ? ":" : nullptr);
             auto result = runDiscoveryCommand("printf complete");
             if (!result || result.Status || result.Output != "complete")
                std::_Exit(2);
@@ -182,7 +212,7 @@ TEST(ClingDiscovery, ReportsLaunchFailure)
          rlimit limit{};
          if (setrlimit(RLIMIT_NOFILE, &limit))
             std::_Exit(1);
-         ScopedEnv preload("LD_PRELOAD", "");
+         ScopedEnv preload("LD_PRELOAD", ":");
          auto result = runDiscoveryCommand(":");
          auto message = std::generic_category().message(EMFILE);
          std::_Exit(!result && result.Error == "start discovery command: " + message ? 0 : 2);
@@ -212,14 +242,9 @@ TEST(ClingDiscovery, RetriesOnlyInterruptedReads)
       Input input{code};
       std::unique_ptr<FILE, int (*)(FILE *)> stream(fopencookie(&input, "r", callbacks), std::fclose);
       ASSERT_TRUE(stream);
-      auto result = cling::utils::detail::readDiscoveryOutput(stream.get());
-      if (code == EINTR) {
-         ASSERT_TRUE(result);
-         EXPECT_EQ(result.Output, "ab");
-      } else {
-         EXPECT_FALSE(result);
-         EXPECT_EQ(result.Error, "read discovery output: " + std::generic_category().message(EIO));
-      }
+      std::string output;
+      EXPECT_EQ(cling::utils::detail::readPipeOutput(stream.get(), output), code == EINTR ? 0 : EIO);
+      EXPECT_EQ(output, code == EINTR ? "ab" : "a");
    }
 }
 #endif
@@ -280,7 +305,7 @@ TEST_F(CompilerDiscovery, FallbackAndDiagnostics)
    std::unique_ptr<FILE, int (*)(FILE *)> calls(fdopen(fd, "r"), std::fclose);
    ASSERT_TRUE(calls);
    ScopedEnv marker("CLING_TEST_CALLS", counter);
-   ScopedEnv preload("LD_PRELOAD", "");
+   ScopedEnv preload("LD_PRELOAD", ":");
    const auto truncated = "sh -c 'printf r >> \"$CLING_TEST_CALLS\"; " + transcript + "'";
    const auto failed = "sh -c 'printf a >> \"$CLING_TEST_CALLS\"; " + transcript +
                        "echo \"End of search list.\"; echo missing-headers >&2; exit 7'";
@@ -389,7 +414,7 @@ TEST_F(CompilerDiscovery, CompleteListWithoutWaitStatus)
       {
          if (std::signal(SIGCHLD, SIG_IGN) == SIG_ERR)
             std::_Exit(1);
-         ScopedEnv preload("LD_PRELOAD", "");
+         ScopedEnv preload("LD_PRELOAD", ":");
          auto result = run();
          std::_Exit(result.Error.empty() && result.Paths == std::vector<std::string>{directory} ? 0 : 2);
       },

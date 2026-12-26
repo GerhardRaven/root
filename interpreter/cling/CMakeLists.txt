@@ -410,6 +410,7 @@ if (NOT LLVM_INSTALL_TOOLCHAIN_ONLY)
     PATTERN "*.h"
     PATTERN "config.h" EXCLUDE
     PATTERN "Discovery.h" EXCLUDE
+    PATTERN "DiscoveryPipe.h" EXCLUDE
     PATTERN ".svn" EXCLUDE
     )
 

@@ -31,5 +31,6 @@ module Cling_Utils {
   requires cplusplus
   umbrella "Utils"
   exclude header "Utils/Discovery.h"
+  exclude header "Utils/DiscoveryPipe.h"
   module * { export * }
 }

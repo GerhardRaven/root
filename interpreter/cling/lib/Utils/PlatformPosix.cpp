@@ -150,17 +150,9 @@ std::string NormalizePath(const std::string& Path) {
 
 bool Popen(const std::string& Cmd, llvm::SmallVectorImpl<char>& Buf, bool RdE) {
   if (FILE *PF = ::popen(RdE ? (Cmd + " 2>&1").c_str() : Cmd.c_str(), "r")) {
-    Buf.resize(0);
-    const size_t Chunk = Buf.capacity_in_bytes();
-    while (true) {
-      const size_t Len = Buf.size();
-      Buf.resize(Len + Chunk);
-      const size_t R = ::fread(&Buf[Len], sizeof(char), Chunk, PF);
-      if (R < Chunk) {
-        Buf.resize(Len + R);
-        break;
-      }
-    }
+    Buf.clear();
+    // Preserve Popen's partial-output contract on I/O errors.
+    detail::readPipeOutput(PF, Buf);
     ::pclose(PF);
     return !Buf.empty();
   }
