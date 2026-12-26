@@ -32,6 +32,12 @@ ROOT_ADD_GTEST(
 
 ROOT_ADD_GTEST(TClingLoadUnloadFile TClingLoadUnloadFileTests.cxx LIBRARIES Core RIO)
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  ROOT_ADD_GTEST(TClingDiscovery TClingDiscovery.cxx TIMEOUT 30)
+  target_compile_definitions(TClingDiscovery PRIVATE _GNU_SOURCE)
+  target_include_directories(TClingDiscovery PRIVATE ${PROJECT_SOURCE_DIR}/interpreter/cling/include)
+endif()
+
 if(pyroot)
   ROOT_ADD_PYUNITTEST(MetaClingTests MetaClingTests.py)
 endif()

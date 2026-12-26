@@ -30,5 +30,6 @@ module Cling_UserInterface {
 module Cling_Utils {
   requires cplusplus
   umbrella "Utils"
+  exclude header "Utils/Discovery.h"
   module * { export * }
 }
