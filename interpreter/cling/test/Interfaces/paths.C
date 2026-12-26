@@ -46,5 +46,16 @@ gCling->GetIncludePaths(IncPaths, false, false);
 })
 // CHECK: (int) 5
 
+// Verbose diagnostics must advance over every remaining directory after a failure.
+#include "cling/Utils/Paths.h"
+llvm::SmallVector<llvm::StringRef, 4> dirs;
+(int)cling::utils::SplitPaths(TEST_PATH "missing-first;" TEST_PATH "Paths/A;" TEST_PATH "missing-last", dirs, cling::utils::kFailNonExistant, ";", true)
+// CHECK: missing-first
+// CHECK: ignoring directory that exists
+// CHECK: missing-last
+// CHECK: (int) 0
+(int)dirs.size()
+// CHECK: (int) 0
+
 // expected-no-diagnostics
 .q
