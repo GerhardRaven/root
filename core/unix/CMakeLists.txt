@@ -25,6 +25,11 @@ PRIVATE
     inc/LinkDef.h
 )
 target_include_directories(Core PRIVATE inc)
+set_property(SOURCE src/TUnixSystem.cxx TARGET_DIRECTORY Core APPEND PROPERTY INCLUDE_DIRECTORIES
+  ${PROJECT_SOURCE_DIR}/interpreter/cling/include)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set_property(SOURCE src/TUnixSystem.cxx TARGET_DIRECTORY Core APPEND PROPERTY COMPILE_DEFINITIONS _GNU_SOURCE)
+endif()
 if (CMAKE_SYSTEM_NAME MATCHES FreeBSD)
   target_link_libraries(Core PRIVATE execinfo util)
 endif()

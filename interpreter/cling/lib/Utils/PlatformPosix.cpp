@@ -11,6 +11,7 @@
 
 #if defined(LLVM_ON_UNIX)
 
+#include "cling/Utils/Discovery.h"
 #include "cling/Utils/Paths.h"
 #include "llvm/ADT/SmallString.h"
 
@@ -180,42 +181,13 @@ bool GetSystemLibraryPaths(llvm::SmallVectorImpl<std::string>& Paths) {
   Paths.push_back("/lib64/");
  #endif
 #else
-  // Power-user mode: See if the result of this query is cached/provided in env
-  // variable to avoid sys-calls and spawning processes
-  auto ldsyspath = std::getenv("CLING_LDSYSPATH");
-  if (ldsyspath != nullptr) {
-    std::string SysPath(ldsyspath);
-    llvm::SmallVector<llvm::StringRef, 10> CurPaths;
-    SplitPaths(SysPath, CurPaths);
-    for (const auto& Path : CurPaths) {
-      Paths.push_back(Path.str());
-    }
-    return true;
-  }
-
-  llvm::SmallString<1024> Buf;
-  platform::Popen("LD_DEBUG=libs LD_PRELOAD=DOESNOTEXIST ls", Buf, true);
-  const llvm::StringRef Result = Buf.str();
-
-  const std::size_t NPos = std::string::npos;
-  const std::size_t LD = Result.find("(LD_LIBRARY_PATH)");
-  std::size_t From = Result.find("search path=", LD == NPos ? 0 : LD);
-  if (From != NPos) {
-    std::size_t To = Result.find("(system search path)", From);
-    if (To != NPos) {
-      From += 12;
-      while (To > From && isspace(Result[To - 1]))
-        --To;
-      std::string SysPath = Result.substr(From, To-From).str();
-      SysPath.erase(std::remove_if(SysPath.begin(), SysPath.end(), isspace),
-                    SysPath.end());
-
-      llvm::SmallVector<llvm::StringRef, 10> CurPaths;
-      SplitPaths(SysPath, CurPaths);
-      for (const auto& Path : CurPaths)
-        Paths.push_back(Path.str());
-    }
-  }
+  auto SysPath = getSystemLibrarySearchPath(std::getenv("CLING_LDSYSPATH"));
+  if (!SysPath)
+    return false;
+  llvm::SmallVector<llvm::StringRef, 10> CurPaths;
+  SplitPaths(*SysPath, CurPaths);
+  for (const auto& Path : CurPaths)
+    Paths.push_back(Path.str());
 #endif
   return true;
 }

@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <vector>
 
 #ifdef __linux__
 #include <cstdlib>
@@ -19,7 +20,6 @@
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#include <vector>
 #endif
 
 namespace cling::utils {
@@ -229,15 +229,24 @@ inline DiscoveryResult runDiscoveryCommand(const char *Command) {
   return Result;
 }
 
+namespace detail {
+inline std::string_view takeLine(std::string_view &Log) {
+  auto End = Log.find('\n');
+  auto Line = Log.substr(0, End);
+  Log.remove_prefix(End == Log.npos ? Log.size() : End + 1);
+  if (!Line.empty() && Line.back() == '\r')
+    Line.remove_suffix(1);
+  return Line;
+}
+} // namespace detail
+
 /// Select the loader's system record, not LD_LIBRARY_PATH or a runpath.
 /// Only trim the padding around the path, not spaces in directory names.
 inline std::optional<std::string> parseSystemLibrarySearchPath(std::string_view Log) {
   constexpr std::string_view Prefix = "search path=";
   constexpr std::string_view Marker = "(system search path)";
   while (!Log.empty()) {
-    auto End = Log.find('\n');
-    auto Line = Log.substr(0, End);
-    Log.remove_prefix(End == Log.npos ? Log.size() : End + 1);
+    auto Line = detail::takeLine(Log);
     constexpr std::string_view Space = " \t\r";
     Line = Line.substr(0, Line.find_last_not_of(Space) + 1);
     if (Line.size() <= Marker.size() ||

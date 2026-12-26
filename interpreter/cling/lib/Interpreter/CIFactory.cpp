@@ -15,6 +15,9 @@
 #include "cling/Utils/Output.h"
 #include "cling/Utils/Paths.h"
 #include "cling/Utils/Platform.h"
+#ifndef _MSC_VER
+#include "CompilerDiscovery.h"
+#endif
 #include "cling/Utils/Utils.h"
 
 #include "clang/AST/ASTContext.h"
@@ -108,96 +111,6 @@ namespace {
     container_t::const_iterator end() const { return m_Saved.end(); }
     bool empty() const { return m_Saved.empty(); }
   };
-
-#ifndef _MSC_VER
-
-  static void ReadCompilerIncludePaths(const char* Compiler,
-                                       llvm::SmallVectorImpl<char>& Buf,
-                                       AdditionalArgList& Args,
-                                       bool Verbose) {
-    // For power-users: Let's see if the path is available as a predefined env
-    // variable to save repeated system calls when ROOT/CLING is initialized for
-    // each process in a many process system. CLING_CPPSYSINCL should contain
-    // paths separated by a ":" and otherwise contain the same paths as returned
-    // from the CppInclQuery further below.
-    auto PrefCppSystemIncl = std::getenv("CLING_CPPSYSINCL");
-    if (PrefCppSystemIncl != nullptr) {
-      llvm::StringRef PathsString(PrefCppSystemIncl);
-      llvm::SmallVector<StringRef, 10> Paths;
-      PathsString.split(Paths, ":");
-      for (auto& P : Paths) {
-        P = P.trim();
-        Args.addArgument("-cxx-isystem", P.str());
-      }
-      return;
-    }
-
-    std::string CppInclQuery("LC_ALL=C ");
-    CppInclQuery.append(Compiler);
-
-    CppInclQuery.append(" -xc++ -E -v /dev/null 2>&1 |"
-                        " sed -n -e '/^.include/,${' -e '/^ \\/.*++/p' -e '}'");
-
-    if (Verbose)
-      cling::log() << "Looking for C++ headers with:\n  " << CppInclQuery << "\n";
-
-    if (FILE *PF = ::popen(CppInclQuery.c_str(), "r")) {
-      Buf.resize(Buf.capacity_in_bytes());
-      while (fgets(&Buf[0], Buf.capacity_in_bytes(), PF) && Buf[0]) {
-        llvm::StringRef Path(&Buf[0]);
-        // Skip leading and trailing whitespace
-        Path = Path.trim();
-        if (!Path.empty()) {
-          if (!llvm::sys::fs::is_directory(Path)) {
-            if (Verbose)
-              cling::utils::LogNonExistantDirectory(Path);
-          }
-          else
-            Args.addArgument("-cxx-isystem", Path.str());
-        }
-      }
-      ::pclose(PF);
-    } else {
-      ::perror("popen failure");
-      // Don't be overly verbose, we already printed the command
-      if (!Verbose)
-        cling::errs() << " for '" << CppInclQuery << "'\n";
-    }
-
-    // Return the query in Buf on failure
-    if (Args.empty()) {
-      Buf.resize(0);
-      Buf.insert(Buf.begin(), CppInclQuery.begin(), CppInclQuery.end());
-    } else if (Verbose) {
-      cling::log() << "Found:\n";
-      for (const auto& Arg : Args)
-        cling::log() << "  " << Arg.second << "\n";
-    }
-  }
-
-  static bool AddCxxPaths(llvm::StringRef PathStr, AdditionalArgList& Args,
-                          bool Verbose) {
-    if (Verbose)
-      cling::log() << "Looking for C++ headers in \"" << PathStr << "\"\n";
-
-    llvm::SmallVector<llvm::StringRef, 6> Paths;
-    if (!utils::SplitPaths(PathStr, Paths, utils::kFailNonExistant,
-                           platform::kEnvDelim, Verbose))
-      return false;
-
-    if (Verbose) {
-      cling::log() << "Found:\n";
-      for (llvm::StringRef Path : Paths)
-        cling::log() << " " << Path << "\n";
-    }
-
-    for (llvm::StringRef Path : Paths)
-      Args.addArgument("-cxx-isystem", Path.str());
-
-    return true;
-  }
-
-#endif
 
   static std::string getResourceDir(const char* llvmdir) {
     if (!llvmdir) {
@@ -303,59 +216,42 @@ namespace {
         // Need sArguments.empty as a check condition later
         assert(sArguments.empty() && "Arguments not empty");
 
-        SmallString<2048> buffer;
-
-  #ifdef _LIBCPP_VERSION
-        // Try to use a version of clang that is located next to cling
-        // in case cling was built with a new/custom libc++
-        std::string clang = llvm::sys::path::parent_path(clingBin).str();
-        buffer.assign(clang);
-        llvm::sys::path::append(buffer, "clang");
-        clang.assign(&buffer[0], buffer.size());
-
-        if (llvm::sys::fs::is_regular_file(clang)) {
-          if (!opts.StdLib) {
-  #if defined(_LIBCPP_VERSION)
-            clang.append(" -stdlib=libc++");
-  #elif defined(__GLIBCXX__)
-            clang.append(" -stdlib=libstdc++");
-  #endif
-          }
-          ReadCompilerIncludePaths(clang.c_str(), buffer, sArguments, Verbose);
+        utils::CompilerSearch Search;
+#ifdef _LIBCPP_VERSION
+        SmallString<2048> Path(llvm::sys::path::parent_path(clingBin));
+        llvm::sys::path::append(Path, "clang");
+        std::string Local;
+        if (llvm::sys::fs::is_regular_file(Path)) {
+          Local = utils::quoteCompilerPath(Path.str());
+          if (!opts.StdLib)
+            Local += " -stdlib=libc++";
+          Search.Local = Local.c_str();
         }
-  #endif // _LIBCPP_VERSION
-
-  // First try the relative path 'g++'
-  #ifdef CLING_CXX_RLTV
-        if (sArguments.empty())
-          ReadCompilerIncludePaths(CLING_CXX_RLTV, buffer, sArguments, Verbose);
-  #endif
-  // Then try the include directory cling was built with
-  #ifdef CLING_CXX_INCL
-        if (sArguments.empty())
-          AddCxxPaths(CLING_CXX_INCL, sArguments, Verbose);
-  #endif
-  // Finally try the absolute path i.e.: '/usr/bin/g++'
-  #ifdef CLING_CXX_PATH
-        if (sArguments.empty())
-          ReadCompilerIncludePaths(CLING_CXX_PATH, buffer, sArguments, Verbose);
-  #endif
+#endif
+#ifdef CLING_CXX_RLTV
+        Search.Relative = CLING_CXX_RLTV;
+#endif
+#ifdef CLING_CXX_INCL
+        Search.ConfiguredPaths = CLING_CXX_INCL;
+#endif
+#ifdef CLING_CXX_PATH
+        Search.Absolute = CLING_CXX_PATH;
+#endif
+        // CLING_CPPSYSINCL substitutes for compiler calls, not configured paths.
+        Search.Override = std::getenv("CLING_CPPSYSINCL");
+        const auto Includes = utils::discoverCompilerIncludes(
+            Search, [](const std::string &Message) { cling::log() << Message << "\n"; }, Verbose);
+        for (const auto &Path : Includes.Paths) {
+          if (Verbose)
+            cling::log() << "  " << Path << "\n";
+          sArguments.addArgument("-cxx-isystem", Path);
+        }
 
         if (sArguments.empty()) {
-          // buffer is a copy of the query string that failed
           cling::errs() << "ERROR in cling::CIFactory::createCI(): cannot extract"
-                          " standard library include paths!\n";
+                          " standard library include paths!\n" << Includes.Error;
 
-  #if defined(CLING_CXX_PATH) || defined(CLING_CXX_RLTV)
-          // Only when ReadCompilerIncludePaths called do we have the command
-          // Verbose has already printed the command
-          if (!Verbose)
-            cling::errs() << "Invoking:\n  " << buffer.c_str() << "\n";
-
-          cling::errs() << "Results was:\n";
-          const int ExitCode = system(buffer.c_str());
-          cling::errs() << "With exit code " << ExitCode << "\n";
-  #elif !defined(CLING_CXX_INCL)
+  #if !defined(CLING_CXX_PATH) && !defined(CLING_CXX_RLTV) && !defined(CLING_CXX_INCL)
           // Technically a valid configuration that just wants to use libClangs
           // internal header detection, but for now give a hint about why.
           cling::errs() << "CLING_CXX_INCL, CLING_CXX_PATH, and CLING_CXX_RLTV"

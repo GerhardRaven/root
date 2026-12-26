@@ -1,7 +1,8 @@
 // Copyright (C) CERN for the benefit of the ROOT project.
 // For the licensing terms see $ROOTSYS/LICENSE.
 
-#include "cling/Utils/Discovery.h"
+#include "CompilerDiscovery.h"
+#include "cling/Utils/Platform.h"
 #include <gtest/gtest.h>
 #include <cerrno>
 #include <csignal>
@@ -162,6 +163,18 @@ TEST(ClingDiscovery, SelectsFirstSystemRecord)
              "/z:/dir with spaces:/a");
 }
 
+TEST(ClingDiscovery, LibraryPathFailureIsNotAnEmptyOverride)
+{
+   llvm::SmallVector<std::string, 4> paths;
+   ScopedEnv empty("CLING_LDSYSPATH", "");
+   EXPECT_TRUE(cling::utils::platform::GetSystemLibraryPaths(paths));
+   EXPECT_TRUE(paths.empty());
+   ScopedEnv unset("CLING_LDSYSPATH", nullptr);
+   ScopedEnv noTools("PATH", "/dev/null");
+   EXPECT_FALSE(cling::utils::platform::GetSystemLibraryPaths(paths));
+   EXPECT_TRUE(paths.empty());
+}
+
 TEST(ClingDiscovery, ReportsLaunchFailure)
 {
    ASSERT_EXIT(
@@ -210,6 +223,187 @@ TEST(ClingDiscovery, RetriesOnlyInterruptedReads)
    }
 }
 #endif
+
+TEST(ClingDiscovery, CompilerSearchList)
+{
+   const auto paths = cling::utils::compilerIncludePaths(
+      " /before/c++\n#include \"...\" search starts here:\n#include <...> search starts here:\n"
+      " /opt/with space/include/c++/14  \n /usr/include\n /usr/lib/c++/v1\nEnd of search list.\n /after/c++\n");
+   ASSERT_EQ(paths.size(), 2u);
+   EXPECT_EQ(paths[0], "/opt/with space/include/c++/14");
+   EXPECT_EQ(paths[1], "/usr/lib/c++/v1");
+}
+
+TEST(ClingDiscovery, RestartedSearchListDropsPartialPaths)
+{
+   const auto paths = cling::utils::compilerIncludePaths(
+      "#include <...> search starts here:\r\n /old/c++\r\n"
+      "#include <...> search starts here:\r\n /new/c++\r\nEnd of search list.\r\n");
+   ASSERT_EQ(paths.size(), 1u);
+   EXPECT_EQ(paths.front(), "/new/c++");
+}
+
+class CompilerDiscovery : public ::testing::Test {
+protected:
+   char directory[64] = "/tmp/cling-c++-XXXXXX";
+   std::string missing, compiler, transcript;
+   cling::utils::CompilerSearch search;
+   int probes = 0;
+
+   void SetUp() override
+   {
+      ASSERT_NE(mkdtemp(directory), nullptr);
+      missing = std::string(directory) + "/missing";
+      transcript = "echo \"#include <...> search starts here:\"; echo \" " + missing +
+                   "\"; echo \" " + directory + "\"; ";
+      compiler = "sh -c '" + transcript + "echo \"End of search list.\"'";
+      search.Absolute = compiler.c_str();
+   }
+
+   void TearDown() override { EXPECT_EQ(rmdir(directory), 0); }
+
+   cling::utils::CompilerIncludes run(bool verbose = true)
+   {
+      probes = 0;
+      return cling::utils::discoverCompilerIncludes(search, [&](const std::string &message) {
+         if (message.find("Looking for C++ headers") == 0)
+            ++probes;
+      }, verbose);
+   }
+};
+
+TEST_F(CompilerDiscovery, FallbackAndDiagnostics)
+{
+   char counter[] = "/tmp/cling-compiler-XXXXXX";
+   int fd = mkstemp(counter);
+   ASSERT_GE(fd, 0);
+   std::unique_ptr<FILE, int (*)(FILE *)> calls(fdopen(fd, "r"), std::fclose);
+   ASSERT_TRUE(calls);
+   ScopedEnv marker("CLING_TEST_CALLS", counter);
+   ScopedEnv preload("LD_PRELOAD", "");
+   const auto truncated = "sh -c 'printf r >> \"$CLING_TEST_CALLS\"; " + transcript + "'";
+   const auto failed = "sh -c 'printf a >> \"$CLING_TEST_CALLS\"; " + transcript +
+                       "echo \"End of search list.\"; echo missing-headers >&2; exit 7'";
+   search.Relative = truncated.c_str();
+   search.ConfiguredPaths = missing.c_str();
+   search.Absolute = failed.c_str();
+   auto result = run();
+   std::remove(counter);
+   EXPECT_TRUE(result.Paths.empty());
+   EXPECT_NE(result.Error.find("missing-headers\n"), std::string::npos);
+   const std::string markerText = "Probe wait status: ";
+   auto offset = result.Error.find(markerText);
+   ASSERT_NE(offset, std::string::npos);
+   int status = std::stoi(result.Error.substr(offset + markerText.size()));
+   ASSERT_TRUE(WIFEXITED(status));
+   EXPECT_EQ(WEXITSTATUS(status), 7);
+   EXPECT_EQ(std::fgetc(calls.get()), 'r');
+   EXPECT_EQ(std::fgetc(calls.get()), 'a');
+   EXPECT_EQ(std::fgetc(calls.get()), EOF);
+}
+
+TEST_F(CompilerDiscovery, ConfiguredPathsAreAllOrNothing)
+{
+   const std::string valid = std::string(directory) + ":/tmp";
+   for (const auto &list : {std::string{}, missing, valid + ":" + missing, missing + ":" + valid}) {
+      search.ConfiguredPaths = list.c_str();
+      auto result = run();
+      EXPECT_EQ(result.Paths, std::vector<std::string>{directory});
+      EXPECT_TRUE(result.Error.empty());
+      EXPECT_EQ(probes, 1);
+   }
+   search.ConfiguredPaths = valid.c_str();
+   EXPECT_EQ(run().Paths, (std::vector<std::string>{directory, "/tmp"}));
+   EXPECT_EQ(probes, 0);
+}
+
+TEST_F(CompilerDiscovery, CompilerExecutableWithSpacesAndApostrophe)
+{
+   const auto executable = std::string(directory) + "/user's compiler";
+   ASSERT_EQ(symlink("/bin/sh", executable.c_str()), 0);
+   auto command = cling::utils::quoteCompilerPath(executable) + compiler.substr(2);
+   search.Local = command.c_str();
+   search.Absolute = nullptr;
+   auto result = run();
+   EXPECT_EQ(result.Paths, std::vector<std::string>{directory}) << result.Error;
+   EXPECT_EQ(unlink(executable.c_str()), 0);
+}
+
+TEST_F(CompilerDiscovery, OverrideSuppressesLocalAndAbsoluteCommands)
+{
+   const auto marker = std::string(directory) + "/invoked";
+   const auto probe = "touch " + marker + "; " + compiler;
+   search.Override = "/override";
+   search.Absolute = probe.c_str();
+   for (auto local : {probe.c_str(), static_cast<const char *>(nullptr)}) {
+      search.Local = local;
+      EXPECT_EQ(run().Paths, std::vector<std::string>{"/override"});
+      EXPECT_NE(access(marker.c_str(), F_OK), 0);
+   }
+   search.Override = nullptr;
+   EXPECT_EQ(run(false).Paths, std::vector<std::string>{directory});
+   EXPECT_EQ(probes, 0);
+   EXPECT_EQ(std::remove(marker.c_str()), 0);
+}
+
+TEST_F(CompilerDiscovery, OverrideDoesNotReplaceConfiguredPathsWithoutACompiler)
+{
+   search.Absolute = nullptr;
+   search.Override = "/override";
+   search.ConfiguredPaths = directory;
+   EXPECT_EQ(run().Paths, std::vector<std::string>{directory});
+   search.ConfiguredPaths = missing.c_str();
+   EXPECT_TRUE(run().Paths.empty());
+   EXPECT_EQ(probes, 0);
+}
+
+TEST_F(CompilerDiscovery, ConfiguredPathsPrecedeAbsoluteCompilerOverride)
+{
+   search.Override = "/override";
+   search.ConfiguredPaths = directory;
+   EXPECT_EQ(run().Paths, std::vector<std::string>{directory});
+   const auto invalid = missing + ":" + directory + ":" + missing + "-last";
+   search.ConfiguredPaths = invalid.c_str();
+   EXPECT_EQ(run(true).Paths, std::vector<std::string>{"/override"});
+   EXPECT_EQ(probes, 0);
+}
+
+TEST_F(CompilerDiscovery, CompilerFiltersMissingDirectoriesAndOverridesAreTrusted)
+{
+   search.Relative = compiler.c_str();
+   search.ConfiguredPaths = "/tmp";
+   EXPECT_EQ(run().Paths, std::vector<std::string>{directory});
+   EXPECT_EQ(probes, 1);
+   search.Override = "";
+   EXPECT_EQ(run().Paths, std::vector<std::string>{""});
+   EXPECT_EQ(probes, 0);
+   auto cached = " " + missing + " : /tmp ";
+   search.Override = cached.c_str();
+   EXPECT_EQ(run().Paths, (std::vector<std::string>{missing, "/tmp"}));
+   EXPECT_EQ(probes, 0);
+}
+
+TEST_F(CompilerDiscovery, CompleteListWithoutWaitStatus)
+{
+   ASSERT_EXIT(
+      {
+         if (std::signal(SIGCHLD, SIG_IGN) == SIG_ERR)
+            std::_Exit(1);
+         ScopedEnv preload("LD_PRELOAD", "");
+         auto result = run();
+         std::_Exit(result.Error.empty() && result.Paths == std::vector<std::string>{directory} ? 0 : 2);
+      },
+      ::testing::ExitedWithCode(0), "");
+}
+
+TEST(ClingDiscovery, FailedProbeDiagnosticsUseCapturedResult)
+{
+   auto result = runDiscoveryCommand("printf 'no include paths'; exit 7");
+   ASSERT_TRUE(result && result.Status);
+   EXPECT_EQ(result.diagnostic(), "no include paths\nProbe wait status: " + std::to_string(*result.Status) + "\n");
+   result.Status.reset();
+   EXPECT_EQ(result.diagnostic(), "no include paths\nProbe wait status: unavailable\n");
+}
 
 TEST(ClingDiscovery, RejectsIncompleteRecords)
 {

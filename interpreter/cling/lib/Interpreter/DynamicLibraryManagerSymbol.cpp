@@ -1427,17 +1427,16 @@ namespace cling {
 # elif defined(LLVM_ON_UNIX)
       char buf[PATH_MAX] = { 0 };
       // Cross our fingers that /proc/self/exe exists.
-      if (readlink("/proc/self/exe", buf, sizeof(buf)) > 0)
+      const auto Len = readlink("/proc/self/exe", buf, sizeof(buf));
+      if (Len > 0 && static_cast<size_t>(Len) < sizeof(buf))
         return cached_realpath(buf);
-      std::string pipeCmd = std::string("which \"") + info.dli_fname + "\"";
-      FILE* pipe = popen(pipeCmd.c_str(), "r");
-      if (!pipe)
-        return cached_realpath(info.dli_fname);
-      while (fgets(buf, sizeof(buf), pipe))
-         result += buf;
 
-      pclose(pipe);
-      return cached_realpath(result);
+      // Explicit paths were tried above. Only search PATH for bare names.
+      llvm::StringRef Name(info.dli_fname);
+      if (Name.empty() || Name.contains('/'))
+        return {};
+      if (auto Path = llvm::sys::findProgramByName(Name))
+        return cached_realpath(*Path);
 # else
 #  error "Unsupported platform."
 # endif

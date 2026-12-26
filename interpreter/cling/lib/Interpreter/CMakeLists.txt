@@ -123,10 +123,6 @@ if (UNIX)
   set_source_files_properties(Exception.cpp COMPILE_FLAGS "-fexceptions -frtti")
   set_source_files_properties(Interpreter.cpp COMPILE_FLAGS "-fexceptions")
 
-  # Remove all -I from CMAKE_CXX_FLAGS
-  string(REPLACE ";" " " __flags "${CMAKE_CXX_FLAGS}")
-  string(REGEX REPLACE "-I[^ ]+" "" CLING_COMPILER_FLAGS_NO_I "${__flags}")
-
   option(CLING_CXX_PATH "Compiler cling will invoke for c++ headers." "")
   option(CLING_CXX_HEADERS "Path cling will use for c++ headers." "")
 
@@ -136,6 +132,7 @@ if (UNIX)
     SET(${varName} ${strVal} PARENT_SCOPE)
   endfunction()
 
+  include("${CMAKE_CURRENT_SOURCE_DIR}/CompilerIncludes.cmake")
   if(NOT CLING_CXX_PATH)
     # Remove absolute path from CMAKE_CXX_COMPILER
     get_filename_component(_name ${CMAKE_CXX_COMPILER} NAME)
@@ -199,7 +196,8 @@ if (UNIX)
         get_filename_component(_name ${CLING_CXX_PATH} NAME)
         get_filename_component(_path ${CLING_CXX_PATH} PATH)
       else()
-        set(CLING_CXX_PATH "${CMAKE_CXX_COMPILER} ${CMAKE_CXX_COMPILER_ARG1}")
+        set(CLING_CXX_PATH "${CMAKE_CXX_COMPILER}")
+        separate_arguments(_cling_launcher_args UNIX_COMMAND "${CMAKE_CXX_COMPILER_ARG1}")
         if(_name)
           set(CLING_CXX_RLTV "${_name}")
         endif()
@@ -242,67 +240,32 @@ if (UNIX)
       set(CLING_CXX_PATH ${CMAKE_CXX_COMPILER})
     endif()
 
-    # If CMAKE_CXX_FLAGS contains --gcc-toolchain= then that should be passed on
-    string(FIND "${CMAKE_CXX_FLAGS}" "--gcc-toolchain=" cling_gcc_toolchain)
-    if ("${cling_gcc_toolchain}" GREATER -1)
-      # TODO Refactor these two into common function
-      if (CLING_CXX_PATH)
-        string(FIND "${CLING_CXX_PATH}" "--gcc-toolchain=" cling_gcc_toolchain)
-        if ("${cling_gcc_toolchain}" EQUAL -1)
-          set(CLING_CXX_PATH_ARGS "--gcc-toolchain=${gcctoolchain}")
-        endif()
-      endif()
-      if (CLING_CXX_RLTV)
-        string(FIND "${CLING_CXX_RLTV}" "--gcc-toolchain=" cling_gcc_toolchain)
-        if ("${cling_gcc_toolchain}" EQUAL -1)
-          set(CLING_CXX_RLTV "${CLING_CXX_RLTV} --gcc-toolchain=${gcctoolchain}")
-        endif()
-      endif()
-    elseif (APPLE)
-      set(CLING_CXX_PATH_ARGS "-isysroot ${CMAKE_OSX_SYSROOT}")
+    if(APPLE AND CMAKE_OSX_SYSROOT AND NOT CMAKE_CXX_FLAGS MATCHES "--gcc-toolchain=")
+      list(APPEND CLING_CXX_PATH_ARGS -isysroot "${CMAKE_OSX_SYSROOT}")
     endif()
   endif()
 
+  set(_cling_absolute "")
+  set(_cling_relative "")
+  if(CLING_CXX_PATH)
+    cling_compiler_command("${CLING_CXX_PATH}" _cling_probe _cling_absolute
+                           ${_cling_launcher_args} ${CLING_CXX_PATH_ARGS})
+  else()
+    separate_arguments(_compiler_args UNIX_COMMAND "${CMAKE_CXX_COMPILER_ARG1}")
+    cling_compiler_command("${CMAKE_CXX_COMPILER}" _cling_probe _unused ${_compiler_args} ${CLING_CXX_PATH_ARGS})
+  endif()
+  if(CLING_CXX_RLTV)
+    cling_compiler_command("${CLING_CXX_RLTV}" _unused _cling_relative ${CLING_CXX_PATH_ARGS})
+  endif()
   if(NOT CLING_CXX_HEADERS)
-    if (CLING_CXX_PATH)
-      execute_process(COMMAND ${CLING_CXX_PATH} ${CLING_CXX_PATH_ARGS} -xc++ -E -v /dev/null
-                      OUTPUT_QUIET ERROR_VARIABLE CLING_CXX_HEADERS)
-      set(CLING_CXX_PATH "${CLING_CXX_PATH} ${CLING_CXX_PATH_ARGS}")
-    else()
-      # convert CMAKE_CXX_FLAGS to a list for execute_process
-      string(REPLACE "-fdiagnostics-color=always" "" cling_tmp_arg_list ${CMAKE_CXX_FLAGS})
-      string(REPLACE "-fcolor-diagnosics" "" cling_tmp_arg_list ${cling_tmp_arg_list})
-      string(REPLACE " " ";" cling_tmp_arg_list ${cling_tmp_arg_list})
-      execute_process(COMMAND ${CMAKE_CXX_COMPILER} ${CMAKE_CXX_COMPILER_ARG1} ${cling_tmp_arg_list} -xc++ -E -v /dev/null
-                      OUTPUT_QUIET ERROR_VARIABLE CLING_CXX_HEADERS)
-    endif()
-
-    execute_process(
-      COMMAND echo ${CLING_CXX_HEADERS}
-      COMMAND sed -n -e /^.include/,\$\{ -e /^\\\ \\\/.*++/p -e \}
-      OUTPUT_VARIABLE CLING_CXX_HEADERS)
-
-    stripNewLine("${CLING_CXX_HEADERS}" CLING_CXX_HEADERS)
+    execute_process(COMMAND ${CMAKE_COMMAND} -E env LC_ALL=C ${_cling_probe} -xc++ -E -v /dev/null
+                    OUTPUT_QUIET ERROR_VARIABLE _cling_transcript RESULT_VARIABLE _cling_status)
+    cling_compiler_includes(CLING_CXX_HEADERS "${_cling_status}" "${_cling_transcript}")
   endif()
 
-  if (NOT EXISTS ${CLING_CXX_HEADERS})
-    string(REPLACE "\n" ";" _cxx_inc_paths ${CLING_CXX_HEADERS})
-    foreach(_cxx_inc_path ${_cxx_inc_paths})
-      string(STRIP "${_cxx_inc_path}" _cxx_inc_path)
-      if (NOT EXISTS ${_cxx_inc_path})
-        set(_cxx_inc_join "")
-        break()
-      endif()
-      if(_cxx_inc_join)
-        set(_cxx_inc_join "${_cxx_inc_join}:${_cxx_inc_path}")
-      else()
-        set(_cxx_inc_join "${_cxx_inc_path}")
-      endif()
-    endforeach()
-    set(CLING_CXX_HEADERS "${_cxx_inc_join}")
-    if (NOT CLING_CXX_HEADERS)
-      MESSAGE(WARNING "Cannot determine location of C++ headers for runtime.")
-    endif()
+  cling_configured_includes(CLING_CXX_HEADERS "${CLING_CXX_HEADERS}")
+  if(NOT CLING_CXX_HEADERS)
+    message(WARNING "Cannot determine location of C++ headers for runtime.")
   endif()
 
   MESSAGE(STATUS "Cling will look for C++ headers in '${CLING_CXX_HEADERS}' at runtime.")
@@ -317,20 +280,8 @@ if (UNIX)
     #define CLING_CXX_INCL \"${CLING_CXX_HEADERS}\"
     #define CLING_INCLUDE_PATHS \"${CLING_INCLUDE_PATHS}\"
   ")
-  if (CLING_CXX_PATH)
-    MESSAGE(STATUS "And if not found, will invoke: '${CLING_CXX_PATH}' for them.")
-    file(APPEND ${CMAKE_CURRENT_BINARY_DIR}/cling-compiledata.h.in
-      "
-      #define CLING_CXX_PATH \"${CLING_CXX_PATH} ${CMAKE_CXX_FLAGS_NO_I} ${CMAKE_CXX_FLAGS_${uppercase_CMAKE_BUILD_TYPE}}\"
-    ")
-  endif()
-  if (CLING_CXX_RLTV)
-    MESSAGE(STATUS "And then fallback to: '${CLING_CXX_RLTV}'")
-    file(APPEND ${CMAKE_CURRENT_BINARY_DIR}/cling-compiledata.h.in
-      "
-      #define CLING_CXX_RLTV \"${CLING_CXX_RLTV} ${CMAKE_CXX_FLAGS_NO_I} ${CMAKE_CXX_FLAGS_${uppercase_CMAKE_BUILD_TYPE}}\"
-    ")
-  endif()
+  cling_write_compiler_commands("${CMAKE_CURRENT_BINARY_DIR}/cling-compiledata.h.in"
+                                "${_cling_absolute}" "${_cling_relative}")
 else()
     file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/cling-compiledata.h.in
       "
