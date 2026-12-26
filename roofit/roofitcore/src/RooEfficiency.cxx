@@ -82,6 +82,18 @@ void RooEfficiency::doEval(RooFit::EvalContext &ctx) const
    }
 }
 
+std::unique_ptr<RooAbsArg>
+RooEfficiency::compileForNormSet(RooArgSet const &normSet, RooFit::Detail::CompileContext &ctx) const
+{
+   // Over the full binary category the two terms are p and 1-p. Compiling
+   // their unit integral would repeat the normalization for every event.
+   if (normSet.size() == 1 && normSet.contains(cat()) && !normRange() && _normRangeOverride.IsNull() &&
+       cat().isFundamental() && cat().numTypes() == 2 && cat().hasLabel(sigCatName()) && !effFunc().dependsOn(cat())) {
+      return RooAbsReal::compileForNormSet(normSet, ctx);
+   }
+   return RooAbsPdf::compileForNormSet(normSet, ctx);
+}
+
 int RooEfficiency::getAnalyticalIntegral(RooArgSet &allVars, RooArgSet &analVars, const char * /*rangeName*/) const
 {
    return matchArgs(allVars, analVars, _cat) ? 1 : 0;

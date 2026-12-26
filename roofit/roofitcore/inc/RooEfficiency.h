@@ -34,6 +34,9 @@ public:
   Int_t getAnalyticalIntegral(RooArgSet& allVars, RooArgSet& analVars, const char* rangeName=nullptr) const override ;
   double analyticalIntegral(Int_t code, const char* rangeName=nullptr) const override ;
 
+  std::unique_ptr<RooAbsArg>
+  compileForNormSet(RooArgSet const &normSet, RooFit::Detail::CompileContext &ctx) const override;
+
   RooAbsCategory const& cat() const { return *_cat; }
   RooAbsReal const& effFunc() const { return *_effFunc; }
   std::string sigCatName() const { return _sigCatName.Data(); }

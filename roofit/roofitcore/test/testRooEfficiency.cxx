@@ -7,6 +7,7 @@
 #include <RooEffProd.h>
 #include <RooEfficiency.h>
 #include <RooExponential.h>
+#include <RooFit/Detail/NormalizationHelpers.h>
 #include <RooFit/Evaluator.h>
 #include <RooFitResult.h>
 #include <RooFormulaVar.h>
@@ -46,6 +47,63 @@ TEST(RooEfficiency, BatchInputs)
    check(true, false, {0., 0., 0.25, 0.75, 1., 1.});
    check(false, true, {0.25, 0.75, 0.25, 0.75, 0.75, 0.25});
    check(true, true, {0., 1., 0.25, 0.25, 0., 1.});
+}
+
+TEST(RooEfficiency, ConditionalNormalization)
+{
+   RooRealVar x("x", "x", 0., 1.);
+   RooRealVar slope("slope", "slope", 0.4, 0., 0.5);
+   RooFormulaVar prob("prob", "0.25 + @0 * @1", RooArgList(slope, x));
+   RooCategory cut("cut", "cut", {{"accept", 1}, {"reject", -1}});
+   RooEfficiency pdf("pdf", "pdf", prob, cut, "accept");
+
+   // The compiled head should be the efficiency itself, not a division by an integral.
+   auto compiled = RooFit::Detail::compileForNormSet<RooAbsPdf>(pdf, {cut});
+   EXPECT_NE(dynamic_cast<RooEfficiency *>(compiled.get()), nullptr);
+
+   RooArgSet obs{x, cut};
+   RooDataSet data("data", "data", obs);
+   x.setVal(0.2);
+   cut.setIndex(1);
+   data.add(obs);
+   x.setVal(0.8);
+   cut.setIndex(-1);
+   data.add(obs);
+
+   std::unique_ptr<RooAbsReal> nll{pdf.createNLL(data, RooFit::ConditionalObservables(x), RooFit::EvalBackend::Cpu())};
+   for (double s : {0.4, 0.1, 0.4}) {
+      slope.setVal(s);
+      EXPECT_NEAR(nll->getVal(), -std::log(0.25 + 0.2 * s) - std::log(0.75 - 0.8 * s), 1e-12);
+   }
+}
+
+TEST(RooEfficiency, KeepGeneralNormalization)
+{
+   RooRealVar x("x", "x", 0., 2.);
+   RooFormulaVar prob("prob", "0.25 + 0.1 * @0", x);
+   RooCategory cut("cut", "cut", {{"accept", 1}, {"reject", -1}});
+   RooEfficiency pdf("pdf", "pdf", prob, cut, "accept");
+
+   auto check = [](RooAbsPdf const &model, RooArgSet const &normSet) {
+      auto compiled = RooFit::Detail::compileForNormSet(model, normSet);
+      EXPECT_EQ(dynamic_cast<RooEfficiency *>(compiled.get()), nullptr);
+   };
+   check(pdf, {cut, x});
+   cut.setLabel("accept");
+   x.setVal(0.5);
+   auto shape = RooFit::Detail::compileForNormSet<RooAbsPdf>(pdf, {x});
+   EXPECT_NEAR(shape->getVal(), 0.3 / 0.7, 1e-10);
+   RooFormulaVar dependent("dependent", "0.5 + 0.1 * @0", cut);
+   RooEfficiency byState("byState", "byState", dependent, cut, "accept");
+   check(byState, {cut});
+
+   RooCategory multi("multi", "multi", {{"accept", 1}, {"reject", -1}, {"other", 0}});
+   RooEfficiency three("three", "three", prob, multi, "accept");
+   check(three, {multi});
+
+   cut.setRange("pass", "accept");
+   pdf.setNormRange("pass");
+   check(pdf, {cut});
 }
 
 /// The value of the efficiency pdf normalized over the acceptance category
