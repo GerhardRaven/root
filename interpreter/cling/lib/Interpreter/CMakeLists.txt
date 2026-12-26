@@ -273,6 +273,11 @@ if (UNIX)
   # In modules builds we 'mount' our own stl modulemap for libstdc++. In order to do this,
   # we need to know where is ROOT/cling STL.
   set_property(GLOBAL PROPERTY ROOT_CLING_CXX_HEADERS_LOCATION "${CLING_CXX_HEADERS}")
+  if(CLING_CXX_RLTV)
+    separate_arguments(_relative_compiler UNIX_COMMAND "${CLING_CXX_RLTV}")
+    list(GET _relative_compiler 0 _compiler_name)
+    set_property(GLOBAL PROPERTY ROOT_CLING_RELATIVE_COMPILER "${_compiler_name}")
+  endif()
 
   # FIXME: We should use file(GENERATE) cmake command.
   file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/cling-compiledata.h.in

@@ -1,0 +1,50 @@
+name: Cling discovery
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/cling-discovery.yml'
+      - 'core/metacling/test/**'
+      - 'core/unix/src/TUnixSystem.cxx'
+      - 'interpreter/cling/include/cling/Utils/Discovery*.h'
+      - 'interpreter/cling/lib/Interpreter/CIFactory.cpp'
+      - 'interpreter/cling/lib/Interpreter/CMakeLists.txt'
+      - 'interpreter/cling/lib/Interpreter/Compiler*'
+      - 'interpreter/cling/lib/Utils/PlatformPosix.cpp'
+
+permissions:
+  contents: read
+
+jobs:
+  bounded-startup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      IMAGE: registry.cern.ch/root-ci/ubuntu2404:buildready
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build minimal ROOT with the bundled interpreter
+        run: |
+          docker run --rm -v "$PWD:/work" -w /work "$IMAGE" bash -ec '
+            cmake -S . -B build -G Ninja -Dminimal=ON -Dtesting=ON \
+              -Druntime_cxxmodules=ON -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG" -DCLING_CXX_RLTV:STRING=c++
+            cmake --build build --parallel 3 --target modules_idx
+          '
+      - name: Require both startup tests in a dedicated task-limited container
+        run: |
+          docker run --rm --network none --pids-limit 12 --cpus 2 \
+            -v "$PWD:/work" -w /work "$IMAGE" \
+            ctest --test-dir build -V --no-tests=error --output-junit /work/build/startup.xml \
+              -R '^core-metacling-preload(-compiler)?$'
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          cases = ET.parse("build/startup.xml").findall(".//testcase")
+          expected = {"core-metacling-preload", "core-metacling-preload-compiler"}
+          passed = {case.get("name") for case in cases if case.get("status") == "run" and case.find("skipped") is None}
+          if expected != passed:
+              raise SystemExit(f"Startup coverage missing: {sorted(expected - passed)}")
+          PY
