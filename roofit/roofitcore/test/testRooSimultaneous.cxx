@@ -35,6 +35,43 @@
 #include <memory>
 #include <string>
 
+TEST(RooSimultaneous, PlotWeightNameCollisions)
+{
+   using namespace RooFit;
+   auto check = [](const char *leftName, const char *rightName, int nLeft) {
+      SCOPED_TRACE(testing::Message() << leftName << ", " << rightName << ", nLeft=" << nLeft);
+      RooRealVar x{"x", "x", -5., 5.};
+      RooCategory channel{"channel", "channel", {{"a", 0}, {"b", 1}}};
+      RooGaussian left{leftName, "", x, -1., 1.};
+      RooGaussian right{rightName, "", x, 1., 1.};
+      RooSimultaneous sim{"sim", "", {{"a", &left}, {"b", &right}}, channel};
+      RooDataSet data{"data", "", {x, channel}};
+      for (int i = 0; i < 20; ++i) {
+         channel.setIndex(i < nLeft ? 0 : 1);
+         data.add({x, channel});
+      }
+
+      std::unique_ptr<RooPlot> frame{x.frame(Bins(100))};
+      data.plotOn(frame.get());
+      sim.plotOn(frame.get(), ProjWData(channel, data));
+      auto *curve = frame->getCurve();
+      ASSERT_TRUE(curve);
+      RooArgSet norm{x};
+      for (int i = -50; i <= 50; ++i) {
+         x.setVal(i / 10.);
+         double const density = nLeft * left.getVal(&norm) + (20 - nLeft) * right.getVal(&norm);
+         ASSERT_NEAR(curve->Eval(x.getVal()), frame->getFitRangeBinW() * density, 1e-10) << x.getVal();
+      }
+   };
+
+   check("left", "right", 15);
+   check("a", "right", 15);
+   check("a", "b", 15);
+   check("a", "b", 5);
+   check("a", "b", 10);
+   check("sim_plotWeight_0", "right", 15); // A generated weight name can already be in use.
+}
+
 TEST(RooSimultaneous, IntegralCacheCoordinates)
 {
    RooRealVar x{"x", "", 0., 1.}, s{"s", "", 0., 1.}, scale{"scale", "", 0.75, 0., 1.};

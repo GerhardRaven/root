@@ -759,7 +759,12 @@ RooPlot* RooSimultaneous::plotOn(RooPlot *frame, RooLinkedList& cmdList) const
   // Make a new expression that is the weighted sum of requested components
   RooArgList pdfCompList ;
   RooArgList wgtCompList ;
-//RooAbsPdf* pdf ;
+  // Plot snapshots match nodes by name. A category label can also name a PDF
+  // or one of its servers, so reserve distinct names for the temporary weights.
+  RooArgSet nodes;
+  treeNodeServerList(&nodes, nullptr, true, true, false, true);
+  const std::string weightPrefix = std::string(GetName()) + "_plotWeight_";
+  unsigned int nextWeight = 0;
   double sumWeight(0) ;
   for(auto * proxy : static_range_cast<RooRealProxy*>(_pdfProxyList)) {
 
@@ -777,8 +782,11 @@ RooPlot* RooSimultaneous::plotOn(RooPlot *frame, RooLinkedList& cmdList) const
     }
     if (skip) continue ;
 
-    // Instantiate a RRV holding this pdfs weight
-    wgtCompList.addOwned(std::make_unique<RooRealVar>(proxy->name(),"coef",wTable->get(proxy->name())));
+    std::string weightName;
+    do {
+       weightName = weightPrefix + std::to_string(nextWeight++);
+    } while (nodes.find(weightName.c_str()));
+    wgtCompList.addOwned(std::make_unique<RooRealVar>(weightName.c_str(), "coef", wTable->get(proxy->name())));
     sumWeight += wTable->getFrac(proxy->name()) ;
 
     // Add the PDF to list list
