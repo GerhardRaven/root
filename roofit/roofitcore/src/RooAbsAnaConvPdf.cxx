@@ -733,6 +733,8 @@ RooAbsAnaConvPdf::compileForNormSet(RooArgSet const &normSet, RooFit::Detail::Co
          return _convSet[0].compileForNormSet(normSet, ctx);
       }
       std::unique_ptr<RooAbsPdf> pdfClone(static_cast<RooAbsPdf *>(_convSet[0].Clone()));
+      // The convolution replaces the enclosing PDF, so it must inherit its normalization range.
+      pdfClone->setNormRange(normRange());
       ctx.compileServers(*pdfClone, normSet);
 
       auto newArg = std::make_unique<RooFit::Detail::RooNormalizedPdf>(*pdfClone, normSet);

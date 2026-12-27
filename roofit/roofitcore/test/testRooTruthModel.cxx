@@ -278,6 +278,43 @@ TEST(RooTruthModel, IntegrateSubrange)
    EXPECT_NEAR(integ->getVal(), 0.0, 1e-16);
 }
 
+TEST(RooAbsAnaConvPdf, SingleBasisFitRange)
+{
+   using namespace RooFit;
+
+   RooRealVar t{"t", "", 0., 5.};
+   t.setRange("window", 0.2, 1.6);
+   t.setRange("left", 0.2, 0.7);
+   t.setRange("right", 1.1, 1.6);
+   RooRealVar tau{"tau", "", 1., 0.1, 4.};
+   RooTruthModel resolution{"resolution", "", t};
+   RooDecay decay{"decay", "", t, tau, resolution, RooDecay::SingleSided};
+
+   RooArgSet obs{t};
+   RooDataSet data{"data", "", obs};
+   for (double value : {0.05, 0.5, 0.9, 1.3, 2.1}) {
+      t.setVal(value);
+      data.add(obs);
+   }
+
+   // Compile all three likelihoods on the same PDF. The gap in the split
+   // range excludes the point at 0.9, which the single window includes.
+   std::unique_ptr<RooAbsReal> window{decay.createNLL(data, Range("window"), EvalBackend("cpu"))};
+   std::unique_ptr<RooAbsReal> split{decay.createNLL(data, Range("left,right"), EvalBackend("cpu"))};
+   std::unique_ptr<RooAbsReal> full{decay.createNLL(data, EvalBackend("cpu"))};
+
+   for (double lifetime : {0.7, 1.4}) {
+      tau.setVal(lifetime);
+      auto integral = [lifetime](double lo, double hi) {
+         return lifetime * (std::exp(-lo / lifetime) - std::exp(-hi / lifetime));
+      };
+      EXPECT_NEAR(window->getVal(), (0.5 + 0.9 + 1.3) / lifetime + 3 * std::log(integral(0.2, 1.6)), 1.e-10);
+      EXPECT_NEAR(split->getVal(), (0.5 + 1.3) / lifetime + 2 * std::log(integral(0.2, 0.7) + integral(1.1, 1.6)),
+                  1.e-10);
+      EXPECT_NEAR(full->getVal(), (0.05 + 0.5 + 0.9 + 1.3 + 2.1) / lifetime + 5 * std::log(integral(0., 5.)), 1.e-10);
+   }
+}
+
 /// The original resolution model passed to a RooAbsAnaConvPdf is only used to
 /// build the internal resModel-times-basis convolutions; it must not become a
 /// (non-value, non-shape) server of the pdf itself. Otherwise it pollutes the
