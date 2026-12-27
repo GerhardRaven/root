@@ -35,6 +35,43 @@
 #include <memory>
 #include <string>
 
+TEST(RooSimultaneous, ProjWDataWithoutExplicitSet)
+{
+   using namespace RooFit;
+   RooRealVar x{"x", "x", -5., 5.};
+   RooCategory channel{"channel", "channel", {{"a", 0}, {"b", 1}}};
+   RooGaussian left{"left", "left", x, -1., 1.};
+   RooGaussian right{"right", "right", x, 1., 1.};
+   RooSimultaneous sim{"sim", "sim", {{"a", &left}, {"b", &right}}, channel};
+   RooDataSet data{"data", "data", {x, channel}};
+   for (int i = 0; i < 20; ++i) {
+      channel.setIndex(i < 15 ? 0 : 1);
+      data.add({x, channel});
+   }
+
+   auto projection = ProjWData(data);
+   for (bool sliced : {true, false}) {
+      SCOPED_TRACE(sliced);
+      std::unique_ptr<RooPlot> frame{x.frame()};
+      data.plotOn(frame.get());
+      auto slice = sliced ? Slice(channel, "a") : RooCmdArg::none();
+      sim.plotOn(frame.get(), slice, ProjWData(channel, data), Name("explicit"));
+      sim.plotOn(frame.get(), slice, projection, Name("implicit"));
+      auto *reference = frame->getCurve("explicit");
+      auto *curve = frame->getCurve("implicit");
+      ASSERT_TRUE(reference);
+      ASSERT_TRUE(curve);
+      for (int i = -50; i <= 50; ++i)
+         EXPECT_NEAR(curve->Eval(i / 10.), reference->Eval(i / 10.), 1e-12);
+
+      // At the two means the opposite Gaussian is suppressed by exp(-2).
+      double const tail = std::exp(-2.);
+      double const ratio = sliced ? tail : (1. + 3. * tail) / (3. + tail);
+      EXPECT_NEAR(curve->Eval(1.) / curve->Eval(-1.), ratio, 1e-10);
+      EXPECT_EQ(projection.getObject(1), &data);
+   }
+}
+
 TEST(RooSimultaneous, IntegralCacheCoordinates)
 {
    RooRealVar x{"x", "", 0., 1.}, s{"s", "", 0., 1.}, scale{"scale", "", 0.75, 0., 1.};

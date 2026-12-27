@@ -107,6 +107,13 @@ std::map<std::string, RooAbsPdf *> createPdfMap(const RooArgList &inPdfList, Roo
    return pdfMap;
 }
 
+// Keep the optional projection set (absent for ProjWData(data)) and the binning flag.
+RooCmdArg withProjectionData(RooCmdArg cmd, RooAbsData &data)
+{
+   cmd.setObject(1, &data);
+   return cmd;
+}
+
 void replaceOrAdd(RooLinkedList &lst, TObject &obj)
 {
    TObject *old = lst.FindObject(obj.GetName());
@@ -503,6 +510,9 @@ RooPlot* RooSimultaneous::plotOn(RooPlot *frame, RooLinkedList& cmdList) const
   // Sanity checks
   if (plotSanityChecks(frame)) return frame ;
 
+  auto const *projWData = static_cast<RooCmdArg const *>(cmdList.FindObject("ProjData"));
+  auto const *projData = projWData ? static_cast<RooAbsData const *>(projWData->getObject(1)) : nullptr;
+
   // Special case: if an asymmetry is requested with respect to our index
   // category, we cannot reroute the plotting to the component pdfs. The
   // component pdfs don't depend on the index category, so the asymmetry engine
@@ -524,16 +534,12 @@ RooPlot* RooSimultaneous::plotOn(RooPlot *frame, RooLinkedList& cmdList) const
       // because the command list only stores pointers to them.
       std::unique_ptr<RooAbsData> flatProjData;
       RooCmdArg newProjWData;
-      if (auto *projWData = static_cast<RooCmdArg *>(cmdList2.FindObject("ProjData"))) {
-        auto *projData = dynamic_cast<RooDataSet const *>(projWData->getObject(1));
-        if (projData && dynamic_cast<RooCompositeDataStore const *>(projData->store())) {
-          flatProjData = std::make_unique<RooDataSet>(projData->GetName(), projData->GetTitle(), *projData->get(),
-                                                      RooFit::Import(*const_cast<RooDataSet *>(projData)));
-          const RooArgSet *projDataSet = projWData->getSet(0);
-          newProjWData = projDataSet ? RooFit::ProjWData(*projDataSet, *flatProjData)
-                                     : RooFit::ProjWData(*flatProjData);
-          replaceOrAdd(cmdList2, newProjWData);
-        }
+      if (auto *data = dynamic_cast<RooDataSet const *>(projData);
+          data && dynamic_cast<RooCompositeDataStore const *>(data->store())) {
+         flatProjData = std::make_unique<RooDataSet>(data->GetName(), data->GetTitle(), *data->get(),
+                                                     RooFit::Import(*const_cast<RooDataSet *>(data)));
+         newProjWData = withProjectionData(*projWData, *flatProjData);
+         replaceOrAdd(cmdList2, newProjWData);
       }
 
       return RooAbsReal::plotOn(frame, cmdList2);
@@ -543,14 +549,13 @@ RooPlot* RooSimultaneous::plotOn(RooPlot *frame, RooLinkedList& cmdList) const
   // In switch mode, i.e., if the index category is neither in the projection
   // data nor an observable of the frame, plot the selected component. This is
   // the case for a nested RooSimultaneous when plotting a slice of the outer one.
-  if (auto *projWData = static_cast<RooCmdArg *>(cmdList.FindObject("ProjData"))) {
-    auto *projData = static_cast<RooAbsData const *>(projWData->getObject(1));
-    const RooArgSet *normVars = frame->getNormVars();
-    if (projData && !indexCatIsObservable(*projData->get()) && !(normVars && indexCatIsObservable(*normVars))) {
-      if (RooAbsPdf *pdf = getPdf(_indexCat.label())) {
-        return pdf->plotOn(frame, cmdList);
-      }
-    }
+  if (projData) {
+     const RooArgSet *normVars = frame->getNormVars();
+     if (!indexCatIsObservable(*projData->get()) && !(normVars && indexCatIsObservable(*normVars))) {
+        if (RooAbsPdf *pdf = getPdf(_indexCat.label())) {
+           return pdf->plotOn(frame, cmdList);
+        }
+     }
   }
 
   // Extract projection configuration from command list
@@ -565,8 +570,6 @@ RooPlot* RooSimultaneous::plotOn(RooPlot *frame, RooLinkedList& cmdList) const
   pc.defineObject("dummy1","SliceCatMany",0) ;
   pc.defineSet("projSet","Project",0) ;
   pc.defineSet("sliceSet","SliceVars",0) ;
-  pc.defineSet("projDataSet","ProjData",0) ;
-  pc.defineObject("projData","ProjData",1) ;
   pc.defineMutex("Project","SliceVars") ;
   pc.allowUndefined() ; // there may be commands we don't handle here
 
@@ -576,8 +579,6 @@ RooPlot* RooSimultaneous::plotOn(RooPlot *frame, RooLinkedList& cmdList) const
     return frame ;
   }
 
-  RooAbsData* projData = static_cast<RooAbsData*>(pc.getObject("projData")) ;
-  const RooArgSet* projDataSet = pc.getSet("projDataSet");
   const RooArgSet* sliceSetTmp = pc.getSet("sliceSet") ;
   std::unique_ptr<RooArgSet> sliceSet( sliceSetTmp ? (static_cast<RooArgSet*>(sliceSetTmp->Clone())) : nullptr );
   const RooArgSet* projSet = pc.getSet("projSet") ;
@@ -736,7 +737,7 @@ RooPlot* RooSimultaneous::plotOn(RooPlot *frame, RooLinkedList& cmdList) const
     // Override normalization and projection dataset
     RooCmdArg tmp1 =
        RooFit::Normalization(scaleFactor * wTable->get(idxCatClone->getCurrentLabel()), RooAbsReal::NumEvent);
-    RooCmdArg tmp2 = RooFit::ProjWData(*projDataSet,*projDataTmp) ;
+    RooCmdArg tmp2 = withProjectionData(*projWData, *projDataTmp);
 
     // WVE -- do not adjust normalization for asymmetry plots
     RooLinkedList cmdList2(cmdList) ;
@@ -839,7 +840,7 @@ RooPlot* RooSimultaneous::plotOn(RooPlot *frame, RooLinkedList& cmdList) const
   RooLinkedList cmdList2(cmdList) ;
 
   RooCmdArg tmp1 = RooFit::Normalization(scaleFactor*sumWeight,stype) ;
-  RooCmdArg tmp2 = RooFit::ProjWData(*projDataSet,*projDataTmp) ;
+  RooCmdArg tmp2 = withProjectionData(*projWData, *projDataTmp);
   // WVE -- do not adjust normalization for asymmetry plots
   if (!cmdList.find("Asymmetry")) {
     replaceOrAdd(cmdList2, tmp1);
