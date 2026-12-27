@@ -48,10 +48,10 @@ public:
                                 const char *rangeName = nullptr) const override;
   double analyticalIntegralWN(Int_t code, const RooArgSet* normSet, const char* rangeName=nullptr) const override ;
 
-  /// Model is self normalized when used as p.d.f
-  bool selfNormalized() const override {
-    return _basisCode==0 ? true : false ;
-  }
+  /// As a PDF the mixture is already normalized. As a convolution it must
+  /// stay unnormalized, like RooResolutionModel, until the enclosing decay
+  /// is normalized. Normalizing a nested sum would change its relative weight.
+  bool selfNormalized() const override { return true; }
 
   /// Return extended mode capabilities
   ExtendMode extendMode() const override {
