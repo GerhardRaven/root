@@ -5,6 +5,7 @@
 #include <RooAddPdf.h>
 #include <RooDataSet.h>
 #include <RooFitResult.h>
+#include <RooFit/EvalContext.h>
 #include <RooFormulaVar.h>
 #include <RooGaussian.h>
 #include <RooHelpers.h>
@@ -13,10 +14,105 @@
 #include <RooRealVar.h>
 
 #include <cmath>
+#include <memory>
+#include <string>
 
 #include "gtest_wrapper.h"
 
 using EvalBackendParametrizedTest = RooFitEvalBackendTest;
+
+TEST(RooMinimizer, PreserveExternalClientMode)
+{
+   struct Observer : RooAddition {
+      using RooAddition::RooAddition;
+      void operModeHook() override { sawAlwaysDirty |= operMode() == ADirty; }
+      bool sawAlwaysDirty = false;
+   };
+
+   RooRealVar x{"x", "", -20., 20.};
+   RooRealVar mean{"mean", "", -1., -5., 5.};
+   RooGaussian pdf{"pdf", "", x, mean, 1.};
+   RooDataSet data{"data", "", {x}};
+   for (double value : {-1., 0., 1., 2.}) {
+      x.setVal(value);
+      data.add({x});
+   }
+   std::unique_ptr<RooAbsReal> nll{pdf.createNLL(data, RooFit::EvalBackend("cpu"))};
+   Observer external{"external", "", {mean}};
+   EXPECT_DOUBLE_EQ(external.getVal(), -1.);
+   RooMinimizer minimizer{*nll};
+   minimizer.setEps(0.001);
+   ASSERT_EQ(minimizer.migrad(), 0);
+   ASSERT_EQ(minimizer.hesse(), 0);
+   EXPECT_FALSE(external.sawAlwaysDirty);
+   EXPECT_NEAR(mean.getVal(), 0.5, 1.e-3);
+   EXPECT_NEAR(mean.getError(), 0.5, 1.e-3);
+   EXPECT_DOUBLE_EQ(external.getVal(), mean.getVal());
+}
+
+TEST(RooMinimizer, ReuseScalarCoefficientAcrossEvents)
+{
+   // Count the work done by the compiled clones, not just the original graph.
+   struct Coefficient : RooAddition {
+      int &calls;
+      Coefficient(RooRealVar &mu, int &count) : RooAddition("coefficient", "", {mu}), calls(count) {}
+      Coefficient(const Coefficient &other, const char *name) : RooAddition(other, name), calls(other.calls) {}
+      TObject *clone(const char *name) const override { return new Coefficient(*this, name); }
+      double evaluate() const override
+      {
+         ++calls;
+         return RooAddition::evaluate();
+      }
+   };
+
+   // Model a batch kernel with a nested scalar integral that depends on fit
+   // parameters but not on the event. Only the first read needs to evaluate it.
+   struct Gaussian : RooGaussian {
+      using RooGaussian::RooGaussian;
+      TObject *clone(const char *name) const override { return new Gaussian(*this, name); }
+      bool canOutputLogarithm() const override { return false; }
+      void doEval(RooFit::EvalContext &ctx) const override
+      {
+         auto values = ctx.at(x);
+         auto output = ctx.output();
+         const double width = ctx.at(sigma)[0];
+         for (std::size_t i = 0; i < output.size(); ++i) {
+            const double delta = (values[i] - getMean().getVal()) / width;
+            output[i] = std::exp(-0.5 * delta * delta);
+         }
+      }
+   };
+
+   for (int size : {16, 256}) {
+      int calls = 0;
+      RooRealVar x{"x", "", -20., 20.};
+      RooRealVar mu{"mu", "", -1., -5., 5.};
+      Coefficient coefficient{mu, calls};
+      Gaussian pdf{"pdf", "", x, coefficient, 1.};
+      RooDataSet data{"data", "", {x}};
+      for (int i = 0; i < size; ++i) {
+         x.setVal(i % 4 - 1.);
+         data.add({x});
+      }
+
+      std::unique_ptr<RooAbsReal> nll{pdf.createNLL(data, RooFit::EvalBackend("cpu"))};
+      RooMinimizer minimizer{*nll};
+      minimizer.setEps(0.001);
+      calls = 0;
+      ASSERT_EQ(minimizer.migrad(), 0);
+      ASSERT_EQ(minimizer.hesse(), 0);
+      EXPECT_NEAR(mu.getVal(), 0.5, 1.e-3);
+      EXPECT_NEAR(mu.getError(), 1. / std::sqrt(size), 1.e-3);
+
+      const int evaluations = minimizer.evalCounter();
+      const auto suffix = "_" + std::to_string(size);
+      RecordProperty("likelihood_calls" + suffix, evaluations);
+      RecordProperty("scalar_evaluations" + suffix, calls);
+      EXPECT_GT(calls, 0);
+      // Allow one evaluation each for the density and its normalization, not one per event.
+      EXPECT_LE(calls, 2 * evaluations);
+   }
+}
 
 // Unit test corresponding to the rf601 tutorial, but parametrized for the
 // different evaluation backends.
