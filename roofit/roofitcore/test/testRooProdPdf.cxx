@@ -8,10 +8,13 @@
 #include <RooConstVar.h>
 #include <RooDataSet.h>
 #include <RooFitResult.h>
+#include <RooFormulaVar.h>
+#include <RooGaussian.h>
 #include <RooGenericPdf.h>
 #include <RooProdPdf.h>
 #include <RooRealVar.h>
 #include <RooWorkspace.h>
+#include <RooWrapperPdf.h>
 #include <RooHelpers.h>
 #include <RooMinimizer.h>
 #include <RooRandom.h>
@@ -26,6 +29,52 @@
 #include <sstream>
 #include <string>
 #include <tuple>
+
+TEST(RooProdPdf, MarginalBeforeCompilation)
+{
+   // Construct the marginal before createNLL compiles the product. Compiling
+   // the product first would give the integral a different set of servers.
+   for (bool restricted : {false, true}) {
+      for (bool reverse : {false, true}) {
+         SCOPED_TRACE(testing::Message() << "restricted=" << restricted << ", reverse=" << reverse);
+         RooRealVar x{"x", "", 0., 10.}, z{"z", "", -5., 5.};
+         RooRealVar slope{"slope", "", 0.9, 0., 1.};
+         RooFormulaVar mean{"mean", "@0*@1-1", {x, slope}};
+         RooGaussian px{"px", "", x, 3., 1.5}, pz{"pz", "", z, mean, 1.};
+         RooProdPdf joint{"joint", "", px, pz};
+         z.setRange("window", -2., 4.);
+         const char *range = restricted ? "window" : nullptr;
+         std::unique_ptr<RooAbsReal> marginal{joint.createIntegral(z, RooArgSet{x, z}, range)};
+         RooWrapperPdf model{"model", "", *marginal};
+         RooDataSet data{"data", "", x};
+         constexpr int n = 200;
+         for (int i = 0; i < n; ++i) {
+            x.setVal(10. * (reverse ? n - i - 0.5 : i + 0.5) / n);
+            data.add(x);
+         }
+         x.setVal(5.);
+         std::unique_ptr<RooAbsReal> nll{model.createNLL(data, RooFit::EvalBackend::Cpu())};
+         for (double a : {0.9, 0.7, 0.9}) {
+            slope.setVal(a);
+            // Integrate z analytically, then normalize in x by midpoint quadrature.
+            auto density = [&](double t) {
+               double m = a * t - 1.;
+               double u = (t - 3.) / 1.5;
+               return std::exp(-0.5 * u * u) * (std::erf((z.getMax(range) - m) / std::sqrt(2.)) -
+                                                std::erf((z.getMin(range) - m) / std::sqrt(2.)));
+            };
+            double norm = 0.;
+            constexpr int steps = 50000;
+            for (int i = 0; i < steps; ++i)
+               norm += density(10. * (i + 0.5) / steps) * 10. / steps;
+            double expected = 0.;
+            for (int i = 0; i < n; ++i)
+               expected -= std::log(density(10. * (i + 0.5) / n) / norm);
+            EXPECT_NEAR(nll->getVal(), expected, 1.e-7 * expected);
+         }
+      }
+   }
+}
 
 TEST(RooProdPdf, TestGetPartIntList)
 {

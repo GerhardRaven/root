@@ -33,11 +33,13 @@ integration is performed in the various implementations of the RooAbsIntegrator 
 #include <RooAbsCategoryLValue.h>
 #include <RooAbsRealLValue.h>
 #include <RooConstVar.h>
+#include <RooFit/Detail/NormalizationHelpers.h>
 #include <RooFitImplHelpers.h>
 #include <RooMsgService.h>
 #include <RooNameReg.h>
 #include <RooNumIntConfig.h>
 #include <RooNumIntFactory.h>
+#include <RooProdPdf.h>
 #include <RooRealBinding.h>
 #include <RooSuperCategory.h>
 
@@ -1137,6 +1139,21 @@ RooRealIntegral::compileForNormSet(RooArgSet const &normSet, RooFit::Detail::Com
       RooArgSet funcNormSet;
       _function->getObservables(&normSet, funcNormSet);
       return RooAbsReal::compileForNormSet(funcNormSet, ctx);
+   }
+   // A compiled product makes the joint normalization explicit. The original
+   // integral's value servers can therefore be wrong: e.g. a Gaussian mean
+   // supplied for one row must vary inside the normalization integral.
+   // Let the integral constructor discover the new dependencies and negotiate
+   // analytical integration with the compiled product.
+   if (dynamic_cast<RooProdPdf const *>(&integrand()) && !_funcNormSet->empty() && !intVars().empty()) {
+      auto product = integrand().compileForNormSet(*_funcNormSet, ctx);
+      auto norm = ctx.mapToCompiled(*_funcNormSet);
+      auto out = std::make_unique<RooRealIntegral>(GetName(), GetTitle(), static_cast<RooAbsReal &>(*product),
+                                                   ctx.mapToCompiled(intVars()), &norm, _iconfig, intRange());
+      out->addOwnedComponents(std::move(product));
+      out->setCacheNumeric(_cacheNum);
+      ctx.markAsCompiled(*out);
+      return out;
    }
    return RooAbsReal::compileForNormSet(*_funcNormSet, ctx);
 }
