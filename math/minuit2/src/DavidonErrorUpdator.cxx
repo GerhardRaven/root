@@ -35,40 +35,16 @@ DavidonErrorUpdator::Update(const MinimumState &s0, const MinimumParameters &p1,
 
    print.Debug("\ndx", dx, "\ndg", dg, "\ndelgam", delgam, "gvg", gvg);
 
-   if (delgam == 0) {
-      print.Warn("delgam = 0 : cannot update - return same matrix (details in info log)");
-      print.Info("Explanation:\n"
-                 "   The distance from the minimum cannot be estimated, since at two\n"
-                 "   different points s0 and p1, the function gradient projected onto\n"
-                 "   the difference of s0 and p1 is zero, where:\n"
-                 " * s0: ", s0.Vec(), "\n"
-                 " * p1: ", p1.Vec(), "\n"
-                 " * gradient at s0: ", s0.Gradient().Vec(), "\n"
-                 " * gradient at p1: ", g1.Vec(), "\n"
-                 "   To understand whether this hints to an issue in the minimized function,\n"
-                 "   the minimized function can be plotted along points between s0 and p1 to\n"
-                 "   look for unexpected behavior.");
-      return s0.Error();
-   }
-
-   if (delgam < 0) {
-      print.Warn("delgam < 0 : first derivatives increasing along search line (details in info log)");
-      print.Info("Explanation:\n"
-                 "   The distance from the minimum cannot be estimated, since the minimized\n"
-                 "   function seems not to be strictly convex in the space probed by the fit.\n"
-                 "   That is expected if the starting parameters are e.g. close to a local maximum\n"
-                 "   of the minimized function. If this function is expected to be fully convex\n"
-                 "   in the probed range or Minuit is already close to the function minimum, this\n"
-                 "   may hint to numerical or analytical issues with the minimized function.\n"
-                 "   This was found by projecting the difference of gradients at two points, s0 and p1,\n"
-                 "   onto the direction given by the difference of s0 and p1, where:\n"
-                 " * s0: ", s0.Vec(), "\n"
-                 " * p1: ", p1.Vec(), "\n"
-                 " * gradient at s0: ", s0.Gradient().Vec(), "\n"
-                 " * gradient at p1: ", g1.Vec(), "\n"
-                 "   To understand whether this hints to an issue in the minimized function,\n"
-                 "   the minimized function can be plotted along points between s0 and p1 to\n"
-                 "   look for unexpected behavior.");
+   // A positive-definite inverse Hessian satisfying V * dg = dx requires
+   // dg^T * dx > 0. Keep the previous metric otherwise, but do not assume
+   // that it is still accurate at the new point.
+   if (delgam <= 0.) {
+      print.Warn("Non-positive curvature (delgam =", delgam, "): keeping the previous inverse Hessian");
+      print.Info("The gradient change projected onto the step is non-positive. This can occur in a non-convex "
+                 "region or indicate an inaccurate gradient.");
+      print.Info("Initial point", s0.Vec(), "gradient", s0.Gradient().Vec());
+      print.Info("New point", p1.Vec(), "gradient", g1.Vec());
+      return MinimumError(v0, s0.Error().GetStatus());
    }
 
    if (gvg <= 0) {

@@ -2,6 +2,7 @@
 //
 // Author: Jonas Rembser, CERN 01/2026
 
+#include <Minuit2/DavidonErrorUpdator.h>
 #include <Minuit2/FCNBase.h>
 #include <Minuit2/FumiliFCNBase.h>
 #include <Minuit2/FumiliMinimizer.h>
@@ -36,6 +37,41 @@
 #include <limits>
 #include <random>
 #include <vector>
+
+TEST(Minuit2, DavidonCurvature)
+{
+   using namespace ROOT::Minuit2;
+   MnAlgebraicSymMatrix v(2);
+   v(0, 0) = v(1, 1) = 1.;
+   v(0, 1) = 0.25;
+   MnAlgebraicVector origin(2), step(2);
+   origin(0) = origin(1) = 0.;
+   step(0) = step(1) = 1.;
+   MinimumState state(MinimumParameters(origin, 0.), MinimumError(v, 0.), FunctionGradient(origin), 0., 1);
+   auto update = [&](double x, double y) {
+      MnAlgebraicVector gradient(2);
+      gradient(0) = x;
+      gradient(1) = y;
+      return DavidonErrorUpdator{}.Update(state, MinimumParameters(step, 0.), FunctionGradient(gradient));
+   };
+
+   // Negative curvature used to give negative variances. Orthogonal
+   // displacement and gradient change also give no usable secant update.
+   for (const auto &error : {update(-0.5, -0.5), update(1., -1.)}) {
+      EXPECT_TRUE(error.IsPosDef());
+      EXPECT_FALSE(error.IsAccurate());
+      EXPECT_DOUBLE_EQ(error.InvHessian()(0, 0), 1.);
+      EXPECT_DOUBLE_EQ(error.InvHessian()(1, 1), 1.);
+      EXPECT_DOUBLE_EQ(error.InvHessian()(0, 1), 0.25);
+   }
+
+   // Positive curvature: the inverse curvature along (1, 1) becomes
+   // 1/2, while the orthogonal eigenvalue remains 3/4.
+   const auto error = update(2., 2.);
+   EXPECT_DOUBLE_EQ(error.InvHessian()(0, 0), 0.625);
+   EXPECT_DOUBLE_EQ(error.InvHessian()(1, 1), 0.625);
+   EXPECT_DOUBLE_EQ(error.InvHessian()(0, 1), -0.125);
+}
 
 class QuadraticFCNBase : public ROOT::Minuit2::FCNBase {
 public:
