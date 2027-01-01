@@ -124,13 +124,11 @@ namespace Minuit2 {
      </tr>
      <tr>
        <td colspan="2">
-         Central finite difference is used for mixed partial derivatives (the off-diagonal terms of the Hessian).
-
-      This requires 3 extra function evaluations per derivative, but is
-      necessary in the case of minima where there is high curvature (in
-      the case of high stats) and the forward finite difference (default)
-      behaviour leads incorrectly to a non-positive-definite covariance
-      matrix.
+      Use all four corners for mixed partial derivatives (the off-diagonal
+      terms of the Hessian). The default uses two opposite corners and reuses
+      the axial evaluations from the diagonal derivatives. Using all four
+      corners costs two additional evaluations per mixed derivative and
+      cancels terms that are even in either coordinate.
 
       The strategy level only sets the defaults: when Minuit2 is used through
       ROOT::Minuit2::Minuit2Minimizer, the tunables listed below can also be overridden
@@ -289,8 +287,7 @@ public:
    void SetHessianG2Tolerance(double toler) { fHessTlrG2 = toler; }
    void SetHessianGradientNCycles(unsigned int n) { fHessGradNCyc = n; }
 
-   // 1 = calculate central finite difference mixed derivatives (involves 3 extra evaluations per derivative)
-   // 0 = use forward finite difference (default)
+   // 1 = four corners, 0 = two opposite corners and the axial evaluations (default)
    void SetHessianCentralFDMixedDerivatives(unsigned int flag) { fHessCFDG2 = flag; }
 
    // 1 = returned matrix from Hesse should be forced positive definite (default)

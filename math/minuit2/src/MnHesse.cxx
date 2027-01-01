@@ -191,8 +191,11 @@ MinimumState ComputeNumerical(const MnFcn &mfcn, const MinimumState &st, const M
 
    const MnMachinePrecision &prec = trafo.Precision();
    // make sure starting at the right place
-   double amin = mfcnCaller(st.Vec());
-   double aimsag = std::sqrt(prec.Eps2()) * (std::fabs(amin) + mfcn.Up());
+   const double amin = mfcnCaller(st.Vec());
+   // Balance roundoff in the FCN difference against the O(h^2) truncation
+   // error. The local change of interest is Up, not the arbitrary FCN offset.
+   const double noise = prec.Eps() * (std::fabs(amin) + mfcn.Up());
+   const double aimsag = std::sqrt(noise) * std::sqrt(mfcn.Up());
 
    // diagonal Elements first
 
@@ -205,7 +208,7 @@ MinimumState ComputeNumerical(const MnFcn &mfcn, const MinimumState &st, const M
    MnAlgebraicVector gst = st.Gradient().Gstep();
    MnAlgebraicVector grd = st.Gradient().Grad();
    MnAlgebraicVector dirin = st.Gradient().Gstep();
-   MnAlgebraicVector yy(n);
+   MnAlgebraicVector sagitta(n);
 
    // case gradient is not numeric (could be analytical or from FumiliGradientCalculator)
 
@@ -231,6 +234,10 @@ MinimumState ComputeNumerical(const MnFcn &mfcn, const MinimumState &st, const M
       const bool hasLimits = trafo.Parameter(trafo.ExtOfInt(i)).HasLimits();
       double dmin = 8. * prec.Eps2() * (std::fabs(xtf) + prec.Eps2());
       double d = std::fabs(gst(i));
+      // The gradient step can already depend on the offset. Limit it before
+      // the first probe: agreement with the previous G2 can end the loop there.
+      if (g2(i) > 0.)
+         d = std::min(d, std::sqrt(2. * aimsag / g2(i)));
       if (d < dmin)
          d = dmin;
 
@@ -246,7 +253,7 @@ MinimumState ComputeNumerical(const MnFcn &mfcn, const MinimumState &st, const M
             x(i) = xtf - d;
             fs2 = mfcnCaller(x);
             x(i) = xtf;
-            sag = 0.5 * (fs1 + fs2 - 2. * amin);
+            sag = 0.5 * ((fs1 - amin) + (fs2 - amin));
 
             print.Debug("cycle", icyc, "mul", multpy, "\tsag =", sag, "d =", d);
 
@@ -284,7 +291,7 @@ MinimumState ComputeNumerical(const MnFcn &mfcn, const MinimumState &st, const M
          grd(i) = (fs1 - fs2) / (2. * d);
          gst(i) = d;
          dirin(i) = d;
-         yy(i) = fs1;
+         sagitta(i) = sag;
          double dlast = d;
          d = std::sqrt(2. * aimsag / std::fabs(g2(i)));
          if (hasLimits)
@@ -350,40 +357,34 @@ MinimumState ComputeNumerical(const MnFcn &mfcn, const MinimumState &st, const M
             offsetVect += i;
          int j = (in + offsetVect) % (n - 1) + 1;
 
-         if ((i + 1) == j || in == startParIndexOffDiagonal)
-            x(i) += dirin(i);
-
          // The FCN advertises vanishing second derivatives in its own
          // (external) parameter space, but i and j are internal indices that
          // exclude fixed parameters, so translate before asking.
          if(mfcn.Fcn().SecondDerivativeAlwaysVanishes(trafo.ExtOfInt(i), trafo.ExtOfInt(j))) {
             vhmat(i, j) = 0.;
-         } else if(!doCentralFD) {
-            x(j) += dirin(j);
-            double fs1 = mfcnCaller(x);
-            double elem = (fs1 + amin - yy(i) - yy(j)) / (dirin(i) * dirin(j));
-            vhmat(i, j) = elem;
-            x(j) -= dirin(j);
-         } else {
-            x(j) += dirin(j);
-            double fs1 = mfcnCaller(x);
-            // three more function evaluations required for central fd
-            x(i) -= dirin(i);
-            x(i) -= dirin(i);
-            double fs3 = mfcnCaller(x);
-            x(j) -= dirin(j);
-            x(j) -= dirin(j);
-            double fs4 = mfcnCaller(x);
-            x(i) += dirin(i);
-            x(i) += dirin(i);
-            double fs2 = mfcnCaller(x);
-            x(j) += dirin(j);
-            double elem = (fs1 - fs2 - fs3 + fs4)/(4.*dirin(i)*dirin(j));
-            vhmat(i, j) = elem;
+            continue;
          }
 
-         if (j % (n - 1) == 0 || in == endParIndexOffDiagonal - 1)
-            x(i) -= dirin(i);
+         // Opposite corners cancel odd Taylor terms. Reuse the two axial
+         // sagittae unless the strategy requests the full four-corner stencil.
+         auto corner = [&](double di, double dj) {
+            x(i) = st.Vec()(i) + di;
+            x(j) = st.Vec()(j) + dj;
+            return mfcnCaller(x) - amin;
+         };
+         const double hi = dirin(i);
+         const double hj = dirin(j);
+         const double pp = corner(hi, hj);
+         const double mm = corner(-hi, -hj);
+         if (doCentralFD) {
+            const double pm = corner(hi, -hj);
+            const double mp = corner(-hi, hj);
+            vhmat(i, j) = ((pp - pm) + (mm - mp)) / (4. * hi * hj);
+         } else {
+            vhmat(i, j) = (0.5 * (pp + mm) - sagitta(i) - sagitta(j)) / (hi * hj);
+         }
+         x(i) = st.Vec()(i);
+         x(j) = st.Vec()(j);
       }
 
       mpiprocOffDiagonal.SyncSymMatrixOffDiagonal(vhmat);

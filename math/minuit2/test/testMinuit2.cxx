@@ -1194,6 +1194,67 @@ TEST(Minuit2, SecondDerivativeAlwaysVanishes)
    EXPECT_LT(nCallsSparse, nCallsDense);
 }
 
+// The minimum is exactly (0,0). Neither an additive constant nor changing the
+// units of the objective and Up together should affect the covariance.
+TEST(Minuit2, HesseOffsetAtMinimum)
+{
+   using namespace ROOT::Minuit2;
+   struct Curved : FCNBase {
+      double offset = 0.;
+      double scale = 1.;
+      double rho = 0.;
+      double Up() const override { return 0.5 * scale; }
+      double operator()(const std::vector<double> &p) const override
+      {
+         const double x = p[0];
+         const double y = p[1] + x * x;
+         return scale * (offset + 0.5 * (x * x + y * y + 2 * rho * x * y));
+      }
+   } fcn;
+
+   MnUserParameterState start;
+   start.Add("x", 0., 1.);
+   start.Add("y", 0., 1.);
+   for (double offset : {0., 27000., -27000., 1.e6}) {
+      SCOPED_TRACE(offset);
+      fcn.offset = offset;
+      for (double rho : {0., 0.9}) {
+         SCOPED_TRACE(rho);
+         fcn.rho = rho;
+         fcn.scale = rho == 0. ? 1. : 8.;
+         for (unsigned int strategy : {1u, 3u}) {
+            SCOPED_TRACE(strategy);
+            const auto result = MnHesse{strategy}(fcn, start);
+            ASSERT_EQ(result.CovarianceStatus(), 3);
+            const auto &cov = result.Covariance();
+            const double det = 1. - rho * rho;
+            EXPECT_NEAR(det * cov(0, 0), 1., 5.e-4);
+            EXPECT_NEAR(det * cov(0, 1), -rho, 5.e-4);
+            EXPECT_NEAR(det * cov(1, 1), 1., 5.e-4);
+         }
+      }
+   }
+}
+
+TEST(Minuit2, HesseOffsetAfterMigrad)
+{
+   using namespace ROOT::Minuit2;
+   struct Quartic : FCNBase {
+      double Up() const override { return 0.5; }
+      double operator()(const std::vector<double> &p) const override
+      {
+         const double x2 = p[0] * p[0];
+         return 27000. + 0.5 * x2 * (1. + x2);
+      }
+   } fcn;
+   MnUserParameters params;
+   params.Add("x", 0., 1.);
+   auto minimum = MnMigrad{fcn, params}();
+   MnHesse{}(fcn, minimum);
+   ASSERT_TRUE(minimum.IsValid());
+   EXPECT_NEAR(minimum.UserState().Error(0), 1., 1.e-4);
+}
+
 TEST(Minuit2, HessianStepWithFixedLimitedParameter)
 {
    using namespace ROOT::Minuit2;
