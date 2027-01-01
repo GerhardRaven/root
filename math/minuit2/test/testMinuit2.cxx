@@ -37,6 +37,65 @@
 #include <random>
 #include <vector>
 
+TEST(Minuit2, SeedCurvatureWithCovariance)
+{
+   using namespace ROOT::Minuit2;
+   // At the origin the gradient vanishes and EDM is zero, but the
+   // curvature along x is negative. The two minima are at (+/-1, 0).
+   struct DoubleWell final : FCNBase {
+      bool analytic = false;
+      double Up() const override { return 1.; }
+      double operator()(const std::vector<double> &p) const override
+      {
+         const double u = p[0] * p[0] - 1.;
+         return u * u + p[1] * p[1];
+      }
+      bool HasGradient() const override { return analytic; }
+      bool HasG2() const override { return analytic; }
+      std::vector<double> Gradient(const std::vector<double> &p) const override
+      {
+         return {4 * p[0] * (p[0] * p[0] - 1.), 2 * p[1]};
+      }
+      std::vector<double> G2(const std::vector<double> &p) const override { return {12 * p[0] * p[0] - 4., 2.}; }
+   } fcn;
+
+   for (bool analytic : {false, true}) {
+      SCOPED_TRACE(analytic);
+      fcn.analytic = analytic;
+      for (double variance : {1.e-6, 1.}) {
+         SCOPED_TRACE(variance);
+         const std::vector<double> cov{variance, 0., 1.};
+         const MnUserParameterState state(std::vector<double>{0., 0.}, cov, 2);
+         const auto min = MnMigrad(fcn, state, MnStrategy(0))(1000, 0.005);
+         ASSERT_TRUE(min.IsValid());
+         EXPECT_LT(min.Seed().Fval(), 1.);
+         EXPECT_NEAR(min.Fval(), 0., 1.e-5);
+         EXPECT_NEAR(std::abs(min.UserState().Value(0)), 1., 0.002);
+         EXPECT_NEAR(min.UserState().Value(1), 0., 0.002);
+      }
+
+      // Positive curvature: retain the supplied metric, including correlations.
+      const std::vector<double> cov{1., 0.25, 2.};
+      const MnUserParameterState state(std::vector<double>{1., 0.}, cov, 2);
+      const auto min = MnMigrad(fcn, state, MnStrategy(0))();
+      ASSERT_TRUE(min.IsValid());
+      EXPECT_DOUBLE_EQ(min.Seed().Error().InvHessian()(0, 1), state.IntCovariance()(0, 1));
+   }
+}
+
+TEST(Minuit2, FlatSeedWithCovariance)
+{
+   using namespace ROOT::Minuit2;
+   struct Flat final : FCNBase {
+      double Up() const override { return 1.; }
+      double operator()(const std::vector<double> &p) const override { return p[1] * p[1]; }
+   } fcn;
+   const std::vector<double> cov{1., 0.25, 2.};
+   const MnUserParameterState state(std::vector<double>{0., 0.}, cov, 2);
+   const auto min = MnMigrad(fcn, state, MnStrategy(0))();
+   EXPECT_DOUBLE_EQ(min.Seed().Error().InvHessian()(0, 1), state.IntCovariance()(0, 1));
+}
+
 class QuadraticFCNBase : public ROOT::Minuit2::FCNBase {
 public:
    double operator()(const std::vector<double> &p) const override

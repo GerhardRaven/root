@@ -39,6 +39,27 @@ namespace ROOT {
 
 namespace Minuit2 {
 
+// A covariance from a previous fit need not describe the curvature at
+// the new starting point. Even a saddle can have zero gradient and EDM.
+static MinimumState RecoverSeed(const MnFcn &fcn, const MinimumState &state, const GradientCalculator &gc,
+                                const MnUserParameterState &start)
+{
+   const auto &gradient = state.Gradient();
+   if (!gradient.HasG2())
+      return state;
+
+   NegativeG2LineSearch search;
+   if (start.HasCovariance()) {
+      // Unlike a negative curvature, a flat direction alone is not a
+      // reason to discard the supplied metric and its correlations.
+      for (unsigned int i = 0; i < gradient.Vec().size(); ++i)
+         if (gradient.G2()(i) < 0.)
+            return search(fcn, state, gc, start.Precision());
+      return state;
+   }
+   return search(fcn, state, gc, start.Precision());
+}
+
 MinimumSeed MnSeedGenerator::
 operator()(const MnFcn &fcn, const GradientCalculator &gc, const MnUserParameterState &st, const MnStrategy &stra) const
 {
@@ -95,16 +116,7 @@ operator()(const MnFcn &fcn, const GradientCalculator &gc, const MnUserParameter
 
    print.Info("Initial state:", MnPrint::Oneline(state));
 
-   if (!st.HasCovariance()) {
-      NegativeG2LineSearch ng2ls;
-      if (ng2ls.HasNegativeG2(dgrad, prec)) {
-         print.Debug("Negative G2 Found", "\n  point:", x, "\n  grad :", dgrad.Grad(), "\n  g2   :", dgrad.G2());
-
-         state = ng2ls(fcn, state, gc, prec);
-
-         print.Info("Negative G2 found - new state:", state);
-      }
-   }
+   state = RecoverSeed(fcn, state, gc, st);
 
    if (stra.ComputeInitialHessian() && !st.HasCovariance()) {
       // calculate full 2nd derivative
@@ -224,14 +236,7 @@ MnSeedGenerator::CallWithAnalyticalGradientCalculator(const MnFcn &fcn, const An
    }
    MinimumState state(pa, err, grad, edm, fcn.NumOfCalls());
 
-   if (!st.HasCovariance()) {
-      NegativeG2LineSearch ng2ls;
-      if (ng2ls.HasNegativeG2(grad, prec)) {
-         // do a negative line search - can use current gradient calculator
-         // Numerical2PGradientCalculator ngc(fcn, st.Trafo(), stra);
-         state = ng2ls(fcn, state, gc, prec);
-      }
-   }
+   state = RecoverSeed(fcn, state, gc, st);
 
    // compute Hessian above will not have posdef check as it is done if we call MnHesse
    if (stra.ComputeInitialHessian() && !st.HasCovariance() && !computedHessian) {
