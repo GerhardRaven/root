@@ -14,10 +14,218 @@
 #include "Minuit2/MnCross.h"
 #include "Minuit2/MinosError.h"
 #include "Minuit2/MnPrint.h"
+#include "Minuit2/MnMigrad.h"
+#include "Minuit2/MnSimplex.h"
+
+#include <algorithm>
+#include <cmath>
+#include <optional>
 
 namespace ROOT {
 
 namespace Minuit2 {
+
+namespace {
+
+constexpr double profileTolerance = 0.01;
+
+// Keep the candidate set independent of the order in which restarts are tried.
+std::optional<MnCross> ValidateProfile(const FCNBase &fcn, const MnStrategy &strategy,
+                                       const MnUserParameterState &reference, MnUserParameterState &best,
+                                       const MnUserParameterState &cold, double tolerance, unsigned int maxcalls,
+                                       unsigned int &nfcn)
+{
+   struct Start {
+      unsigned int index;
+      double value;
+      double score;
+   };
+   std::vector<Start> starts;
+   unsigned int failed = 0;
+   MnUserParameterState anchor(best.Parameters()); // Discard the local covariance, not the limits or fixed parameters.
+   auto values = anchor.Params();
+   auto rescaled = anchor;
+   bool plateau = false;
+   for (unsigned int k = 0; k < anchor.VariableParameters(); ++k) {
+      const auto i = anchor.ExtOfInt(k);
+      const auto &p = anchor.Parameter(i);
+      const double step = reference.Error(i);
+      unsigned flat = 0;
+      anchor.SetError(i, step);
+      rescaled.SetError(i, cold.Error(i));
+      for (double x : {p.Value() - step, reference.Value(i), p.Value() + step}) {
+         if (x == values[i] || !std::isfinite(x) || (p.HasLowerLimit() && x < p.LowerLimit()) ||
+             (p.HasUpperLimit() && x > p.UpperLimit()))
+            continue;
+         if (!starts.empty() && starts.back().index == i && starts.back().value == x)
+            continue;
+         if (nfcn >= maxcalls)
+            return MnCross(best, nfcn, MnCross::CrossFcnLimit());
+         values[i] = x;
+         const double score = fcn(values);
+         if (x != reference.Value(i) && std::abs(score - best.Fval()) < profileTolerance * fcn.Up())
+            ++flat;
+         ++nfcn;
+         values[i] = p.Value();
+         if (std::isfinite(score))
+            starts.push_back({i, x, score});
+         else
+            ++failed;
+      }
+      // When both one-error probes are flat at the requested accuracy,
+      // a local curvature estimate can produce enormous trial steps.
+      if (flat == 2)
+         plateau = true;
+   }
+   std::stable_sort(starts.begin(), starts.end(), [](const Start &a, const Start &b) { return a.score < b.score; });
+
+   MnPrint print("MinosProfileValidation");
+   // Keep the ranked coordinate fixed at its candidate value when constructing
+   // each start. Only the nuisance seeds, step scales and solver change.
+   struct Attempt {
+      const MnUserParameterState &seed;
+      const MnStrategy &strategy;
+      bool simplex;
+   };
+   const MnStrategy standard(1);
+   const Attempt attempts[] = {
+      {anchor, strategy, plateau}, {rescaled, standard, false}, {cold, strategy, false}, {cold, strategy, true}};
+   for (const auto &start : starts) {
+      bool converged = false;
+      for (const auto &attempt : attempts) {
+         if (nfcn >= maxcalls)
+            return MnCross(best, nfcn, MnCross::CrossFcnLimit());
+         auto seed = attempt.seed;
+         seed.SetValue(start.index, start.value);
+         const auto result =
+            attempt.simplex
+               ? MnSimplex(fcn, seed, attempt.strategy)(maxcalls - nfcn, std::min(tolerance, profileTolerance / 10.))
+               : MnMigrad(fcn, seed, attempt.strategy)(maxcalls - nfcn, tolerance);
+         nfcn += result.NFcn();
+         if (result.HasReachedCallLimit() || nfcn > maxcalls)
+            return MnCross(best, nfcn, MnCross::CrossFcnLimit());
+         if (!result.IsValid() || !std::isfinite(result.Fval()))
+            continue;
+         if (result.Fval() < best.Fval())
+            best = result.UserState();
+         converged = true;
+         break;
+      }
+      if (!converged)
+         ++failed;
+      // Ranking is not a veto: even uphill starts can cross a barrier.
+      if (best.Fval() - reference.Fval() < fcn.Up()) {
+         print.Info("Restart of", anchor.Name(start.index), "invalidated crossing, FCN =", best.Fval());
+         return {};
+      }
+   }
+   if (failed) {
+      print.Warn(failed, "profile starts could not be validated");
+      return MnCross(best, nfcn);
+   }
+   print.Debug("Checked", starts.size(), "starts, FCN =", best.Fval());
+   return {};
+}
+
+MnCross ValidatedCrossing(const FCNBase &fcn, const MnStrategy &strategy, const MnUserParameterState &reference,
+                          const MnUserTransformation &initial, unsigned int par, double step, double tolerance,
+                          unsigned int maxcalls)
+{
+   MnPrint print("MinosProfileValidation");
+   const double up = fcn.Up();
+   const double origin = reference.Value(par);
+   const auto &p = reference.Parameter(par);
+   const bool bounded = step > 0 ? p.HasUpperLimit() : p.HasLowerLimit();
+   const double bound = step > 0 ? p.UpperLimit() : p.LowerLimit();
+   unsigned int nfcn = 0;
+   MnUserParameterState inner = reference;
+   inner.Fix(par);
+   MnUserParameterState cold(inner.Parameters());
+   for (unsigned k = 0; k < cold.VariableParameters(); ++k) {
+      const auto i = cold.ExtOfInt(k);
+      cold.SetValue(i, initial.Value(i));
+      cold.SetError(i, initial.Error(i));
+   }
+   if (!std::isfinite(step) || step == 0.)
+      return MnCross(inner, nfcn);
+
+   // Work in units of the signed (possibly truncated) parabolic error.
+   // Always approach a trial from the best known inner solution.
+   double lo = 0., hi = 0., upperResidual = 0.;
+   bool bracketed = false, recheck = false;
+   constexpr double spacing = 1. / 8.;
+   while (nfcn < maxcalls) {
+      double a = lo + spacing;
+      if (recheck) {
+         a = hi;
+         bracketed = false;
+         recheck = false;
+      } else if (bracketed) {
+         const double lowerResidual = (inner.Fval() - reference.Fval()) - up;
+         const double fraction = -lowerResidual / (upperResidual - lowerResidual);
+         a = lo + (hi - lo) * std::clamp(fraction, 0.25, 0.75);
+      }
+      double x = origin + a * step;
+      if (bounded && (step > 0 ? x >= bound : x <= bound)) {
+         x = bound;
+         a = (x - origin) / step;
+      }
+      if (!std::isfinite(x) || x == inner.Value(par))
+         break;
+      MnMigrad fit(fcn, inner, strategy);
+      fit.State().SetValue(par, x);
+      const auto result = fit(maxcalls - nfcn, tolerance);
+      nfcn += result.NFcn();
+      if (result.HasReachedCallLimit() || nfcn > maxcalls)
+         return MnCross(result.UserState(), nfcn, MnCross::CrossFcnLimit());
+      auto state = result.UserState();
+      auto residual = [&] { return (state.Fval() - reference.Fval()) - up; };
+      const bool valid = result.IsValid() && std::isfinite(result.Fval());
+      if (!valid || (residual() >= 0. && residual() < profileTolerance * up)) {
+         if (nfcn >= maxcalls)
+            return MnCross(state, nfcn, MnCross::CrossFcnLimit());
+         cold.SetValue(par, x);
+         auto independent = MnMigrad(fcn, cold, MnStrategy(1))(maxcalls - nfcn, tolerance);
+         nfcn += independent.NFcn();
+         if (independent.HasReachedCallLimit() || nfcn > maxcalls)
+            return MnCross(state, nfcn, MnCross::CrossFcnLimit());
+         if (!independent.IsValid() || !std::isfinite(independent.Fval()))
+            break;
+         if (!valid || independent.Fval() < state.Fval())
+            state = independent.UserState();
+      }
+      // A profile may approach the target from below without ever crossing it.
+      // The inner point is below target, so require a validated outer point.
+      if (residual() >= 0. && residual() < profileTolerance * up) {
+         if (auto failure = ValidateProfile(fcn, strategy, reference, state, cold, tolerance, maxcalls, nfcn))
+            return *failure;
+         if (residual() >= 0.)
+            return MnCross(a - 1., state, nfcn);
+         // A better branch invalidates the old outer endpoint too.
+         bracketed = false;
+      }
+      if (residual() > 0.) {
+         hi = a;
+         upperResidual = residual();
+         bracketed = true;
+      } else {
+         if (state.Fval() - reference.Fval() < -profileTolerance * up)
+            return MnCross(state, nfcn, MnCross::CrossNewMin());
+         if (bounded && x == bound)
+            return MnCross(state, nfcn, MnCross::CrossParLimit());
+         inner = state;
+         lo = a;
+         // Reprofile a stale outer endpoint instead of converging on a jump.
+         recheck = bracketed && hi - lo < profileTolerance;
+      }
+   }
+   if (nfcn >= maxcalls)
+      return MnCross(inner, nfcn, MnCross::CrossFcnLimit());
+   print.Warn("Could not validate the profile crossing");
+   return MnCross(inner, nfcn);
+}
+
+} // namespace
 
 MnMinos::MnMinos(const FCNBase &fcn, const FunctionMinimum &min, unsigned int stra)
    : fFCN(fcn), fMinimum(min), fStrategy(MnStrategy(stra))
@@ -137,6 +345,9 @@ MnCross MnMinos::FindCrossValue(int direction, unsigned int par, unsigned int ma
    }
    // recompute err in case it was truncated for the limit
    err = val - upar.Value(par);
+   if (fValidateProfile && upar.VariableParameters() > 1)
+      return ValidatedCrossing(fFCN, fStrategy.NextLower(), upar, fMinimum.Seed().Trafo(), par, err, 0.5 * toler,
+                               maxcalls);
    std::vector<double> xmid(1, val);
    std::vector<double> xdir(1, err);
 

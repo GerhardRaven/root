@@ -303,6 +303,7 @@ public:
 
 private:
    friend class MnFunctionCross;
+   friend class MnMinos;
    friend class MnContours;
    MnStrategy NextLower() const;
 

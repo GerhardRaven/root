@@ -17,6 +17,7 @@
 #include <Minuit2/MinosError.h>
 #include <Minuit2/Minuit2Minimizer.h>
 #include <Math/Functor.h>
+#include <Math/GenAlgoOptions.h>
 #include <Minuit2/AnalyticalGradientCalculator.h>
 #include <Minuit2/MinimumParameters.h>
 #include <Minuit2/FunctionGradient.h>
@@ -36,6 +37,204 @@
 #include <limits>
 #include <random>
 #include <vector>
+
+TEST(Minuit2, ProfileValidationRequiresCrossing)
+{
+   using namespace ROOT::Minuit2;
+   struct Plateau final : FCNBase {
+      double Up() const override { return 1.; }
+      double operator()(const std::vector<double> &p) const override
+      {
+         const double t = std::tanh(p[0]);
+         return 0.995 * t * t + p[1] * p[1];
+      }
+   } fcn;
+   MnUserParameterState start;
+   start.Add("x", 0., 0.1, -6., 6.);
+   start.Add("y", 0., 0.1);
+   const auto minimum = MnMigrad(fcn, start)();
+   ASSERT_TRUE(minimum.IsValid());
+   MnMinos minos(fcn, minimum);
+   minos.SetProfileValidation(true);
+   for (const auto &side : {minos.Loval(0), minos.Upval(0)}) {
+      EXPECT_TRUE(side.AtLimit());
+      EXPECT_DOUBLE_EQ(std::abs(side.State().Value(0)), 6.);
+      EXPECT_LT(side.State().Fval(), fcn.Up());
+   }
+}
+
+TEST(Minuit2, ProfileValidationRestartsFromOriginalSeed)
+{
+   using namespace ROOT::Minuit2;
+   struct Wells final : FCNBase {
+      double Up() const override { return 1.; }
+      double operator()(const std::vector<double> &p) const override
+      {
+         const double x = p[0], y = p[1];
+         // At x=0 the start y=4 lies in the central well. Near x=1
+         // a second well opens beyond all local one-error probes.
+         const double penalty = std::max(0., 0.8 - x);
+         return std::min(x * x + y * y, 0.2 + 0.5 * x * x + (y - 4.) * (y - 4.) + 30. * penalty * penalty);
+      }
+   } fcn;
+   MnUserParameterState start;
+   start.Add("x", 0., 0.1);
+   start.Add("y", 4., 0.1);
+   const auto minimum = MnMigrad(fcn, start)();
+   ASSERT_TRUE(minimum.IsValid());
+   ASSERT_NEAR(minimum.Fval(), 0., 1.e-6);
+   MnMinos minos(fcn, minimum);
+   minos.SetProfileValidation(true);
+   const auto side = minos.Upval(0);
+   ASSERT_TRUE(side.IsValid());
+   EXPECT_NEAR(side.State().Value(0), std::sqrt(1.6), 0.009);
+   EXPECT_NEAR(side.State().Value(1), 4., 0.005);
+   EXPECT_GE(side.State().Fval() - minimum.Fval(), fcn.Up());
+}
+
+TEST(Minuit2, ProfileValidationSaturatedNuisance)
+{
+   using namespace ROOT::Minuit2;
+   struct Efficiency final : FCNBase {
+      mutable unsigned int calls = 0;
+      double Up() const override { return 1.; }
+      double operator()(const std::vector<double> &p) const override
+      {
+         ++calls;
+         const double x = p[0], efficiency = 1. / (1. + std::exp(-p[1]));
+         // The target efficiency reaches one at x=0.5. Beyond that
+         // the profile approaches x^2 as the nuisance logit saturates.
+         const double residual = efficiency - std::min(1., 0.5 + x);
+         return x * x + 16. * residual * residual;
+      }
+   } fcn;
+   MnUserParameterState start;
+   start.Add("x", 0., 0.1);
+   start.Add("logit", 0., 0.1);
+   const auto minimum = MnMigrad(fcn, start)();
+   ASSERT_TRUE(minimum.IsValid());
+   MnMinos minos(fcn, minimum);
+   minos.SetProfileValidation(true);
+   fcn.calls = 0;
+   const auto side = minos.Upval(0, 10000, 0.01);
+   ASSERT_TRUE(side.IsValid());
+   EXPECT_EQ(side.NFcn(), fcn.calls);
+   EXPECT_NEAR(side.State().Value(0), 1., 0.005);
+   EXPECT_NEAR(side.State().Fval(), fcn.Up(), 0.01);
+}
+
+TEST(Minuit2, RankedProfileValidation)
+{
+   using namespace ROOT::Minuit2;
+   struct Wells final : FCNBase {
+      mutable unsigned int calls = 0;
+      mutable unsigned int uphillProbes = 0;
+      double Up() const override { return 1.; }
+      double operator()(const std::vector<double> &p) const override
+      {
+         ++calls;
+         EXPECT_EQ(p[1], 3.);
+         const double x = p[0], z = p[2], y = p[3];
+         EXPECT_GE(y, -0.5);
+         EXPECT_LE(y, 1.5);
+         if (std::abs(std::abs(x) - 1.) < 0.01 && std::abs(z) > 0.9)
+            ++uphillProbes;
+         // For -0.5 <= y <= 1.5 the last factor interpolates between
+         // zero and one. The profile is min(x^2, 0.2 + 0.5*x^2).
+         return x * x + z * z + 2 * y * y * (y - 1) * (y - 1) + (0.2 - 0.5 * x * x) * y * y * (3 - 2 * y);
+      }
+   } fcn;
+   MnUserParameterState start;
+   start.Add("x", 0., 0.1);
+   start.Add("fixed", 3., 1.);
+   start.Fix(1);
+   start.Add("z", 0., 0.1);
+   start.Add("y", 0., 0.1, -0.5, 1.5);
+   const auto minimum = MnMigrad(fcn, start)();
+   ASSERT_TRUE(minimum.IsValid());
+   MnMinos minos(fcn, minimum);
+   const auto local = minos.Upval(0);
+   ASSERT_TRUE(local.IsValid());
+   EXPECT_NEAR(local.State().Value(0), 1., 0.006);
+   minos.SetProfileValidation(true);
+   for (int sign : {-1, 1}) {
+      fcn.calls = 0;
+      fcn.uphillProbes = 0;
+      const auto cross = sign < 0 ? minos.Loval(0) : minos.Upval(0);
+      ASSERT_TRUE(cross.IsValid());
+      EXPECT_EQ(cross.NFcn(), fcn.calls);
+      EXPECT_NEAR(cross.State().Value(0), sign * std::sqrt(1.6), 0.009);
+      EXPECT_NEAR(cross.State().Value(3), 1., 0.005);
+      // Both z starts were scored, but neither was fitted at the first
+      // crossing: the later y candidate ranked first and ruled it out.
+      EXPECT_EQ(fcn.uphillProbes, 2u);
+      EXPECT_NEAR(cross.State().Fval(), fcn.Up(), 0.01);
+   }
+   const auto exhausted = minos.Upval(0, local.NFcn() + 1);
+   EXPECT_TRUE(exhausted.AtMaxFcn());
+   EXPECT_FALSE(exhausted.IsValid());
+   minos.SetProfileValidation(false);
+   EXPECT_EQ(minos.Upval(0).NFcn(), local.NFcn());
+}
+
+TEST(Minuit2, ProfileValidationLimits)
+{
+   using namespace ROOT::Minuit2;
+   struct Bowl final : FCNBase {
+      double Up() const override { return 0.5; }
+      double operator()(const std::vector<double> &p) const override
+      {
+         if (p[0] < -0.9 && p[1] > 0.8)
+            return std::numeric_limits<double>::quiet_NaN();
+         return 0.5 * (p[0] * p[0] + p[1] * p[1]);
+      }
+   } fcn;
+   MnUserParameterState start;
+   start.Add("x", 0., 0.1);
+   start.SetUpperLimit(0, 0.75);
+   start.Add("y", 0., 0.1);
+   const auto minimum = MnMigrad(fcn, start)();
+   ASSERT_TRUE(minimum.IsValid());
+   MnMinos minos(fcn, minimum);
+   minos.SetProfileValidation(true);
+   const auto upper = minos.Upval(0);
+   EXPECT_TRUE(upper.AtLimit());
+   EXPECT_NEAR(upper.State().Value(0), 0.75, 1.e-10);
+   // A non-finite ranking score must not silently certify the crossing.
+   const auto lower = minos.Loval(0);
+   EXPECT_FALSE(lower.IsValid());
+   EXPECT_FALSE(lower.AtMaxFcn());
+   EXPECT_FALSE(lower.AtLimit());
+}
+
+TEST(Minuit2, UphillProfileRestart)
+{
+   // Each coordinate axis at y=z=0 looks quadratic. Both nuisance
+   // parameters must move to reach the lower branch. Eliminating z
+   // gives x^2 + y^2 - 1.21 sin^4(pi*y/2) for |x| >= 1.
+   ROOT::Math::Functor f(
+      [](const double *p) {
+         const double x2 = p[0] * p[0], y = p[1], z = p[2];
+         const double s = std::sin(1.5707963267948966 * y);
+         return x2 + y * y + z * z - 2.2 * std::min(x2, 1.) * s * s * z;
+      },
+      3);
+   ROOT::Minuit2::Minuit2Minimizer m;
+   m.SetFunction(f);
+   m.SetVariable(0, "x", 0., 0.1);
+   m.SetVariable(1, "y", 0., 0.1);
+   m.SetVariable(2, "z", 0., 0.1);
+   ASSERT_TRUE(m.Minimize());
+   double lo, hi;
+   ASSERT_TRUE(m.GetMinosError(0, lo, hi));
+   EXPECT_NEAR(hi, 1., 0.006);
+   ROOT::Math::GenAlgoOptions options;
+   options.SetValue("MinosProfileValidation", 1);
+   m.SetExtraOptions(options);
+   ASSERT_TRUE(m.GetMinosError(0, lo, hi));
+   EXPECT_NEAR(lo, -1.16594527648, 0.005);
+   EXPECT_NEAR(hi, 1.16594527648, 0.005);
+}
 
 class QuadraticFCNBase : public ROOT::Minuit2::FCNBase {
 public:

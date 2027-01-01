@@ -229,6 +229,10 @@ public:
 
    /**
       get the minos error for parameter i, return false if Minos failed
+
+      Set the integer extra option `MinosProfileValidation` to 1 to check
+      prospective crossings with ranked nuisance restarts (default off).
+      See MnMinos::SetProfileValidation for the per-side call budget.
       A minimizaiton must be performed befre, return false if no minimization has been done
       In case of Minos failed the status error is updated as following
       status += 10 * minosStatus.

@@ -975,6 +975,11 @@ int Minuit2Minimizer::RunMinosError(unsigned int i, double &errLow, double &errU
    SetStatePrecision(fState, Precision());
 
    ROOT::Minuit2::MnMinos minos(*fMinuitFCN, *fMinimum);
+   if (const auto *options = fOptions.ExtraOptions()) {
+      int validate = 0;
+      options->GetValue("MinosProfileValidation", validate);
+      minos.SetProfileValidation(validate != 0);
+   }
 
    // run MnCross
    MnCross low;
