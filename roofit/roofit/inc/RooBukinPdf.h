@@ -39,6 +39,9 @@ public:
 
   TObject* clone(const char* newname=nullptr) const override { return new RooBukinPdf(*this,newname);   }
 
+  Int_t getAnalyticalIntegral(RooArgSet &allVars, RooArgSet &analVars, const char *rangeName = nullptr) const override;
+  double analyticalIntegral(Int_t code, const char *rangeName = nullptr) const override;
+
 protected:
   RooRealProxy x;
   RooRealProxy Xp;

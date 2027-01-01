@@ -18,8 +18,9 @@
 #include "RooBukinPdf.h"
 
 #include "RooFit/Evaluator.h"
-#include "RooNumIntConfig.h"
+#include "RooFormulaVar.h"
 
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -50,10 +51,6 @@ protected:
       _toleranceParameter = 3e-5;
       _toleranceCompareBatches = 2.5e-14;
       //_toleranceCompareLogs{2.E-14};
-
-      // make the integrator slightly more precise (1e-6 -> 1e-7) to reduce inaccuracy in fitting
-      RooAbsReal::defaultIntegratorConfig()->setEpsAbs(1e-7);
-      RooAbsReal::defaultIntegratorConfig()->setEpsRel(1e-7);
    }
 };
 
@@ -97,4 +94,85 @@ TEST(RooBukinPdf, SmallAsymmetry)
          }
       }
    }
+}
+
+TEST(RooBukinPdf, AnalyticalIntegral)
+{
+   RooRealVar x{"x", "", 1., 20.};
+   RooRealVar peak{"peak", "", 5.};
+   RooRealVar width{"width", "", 1.};
+   RooRealVar xi{"xi", "", 0.};
+   RooRealVar rhoL{"rhoL", "", -0.1};
+   RooRealVar rhoR{"rhoR", "", 0.};
+   RooBukinPdf pdf{"pdf", "", x, peak, width, xi, rhoL, rhoR};
+   RooArgSet obs{x}, analytical;
+   ASSERT_EQ(pdf.getAnalyticalIntegral(obs, analytical), 1);
+   ASSERT_TRUE(analytical.contains(x));
+   std::unique_ptr<RooAbsReal> full{pdf.createIntegral(obs)};
+
+   // Integrate the original scalar shape by Simpson's rule, splitting at both joins.
+   auto reference = [&](double lo, double hi) {
+      auto value = [&](double y) {
+         x.setVal(y);
+         return pdf.getVal();
+      };
+      const double h = width.getVal() * std::sqrt(2. * std::log(2.));
+      const double shift = xi.getVal() / std::hypot(1., xi.getVal());
+      double sum = 0.;
+      for (double edge : {peak.getVal() + h * (shift - 1.), peak.getVal() + h * (shift + 1.), hi}) {
+         const double end = std::min(edge, hi);
+         if (end <= lo)
+            continue;
+         constexpr int n = 4096;
+         const double step = (end - lo) / n;
+         double part = value(lo) + value(end);
+         for (int i = 1; i < n; ++i)
+            part += (i % 2 ? 4. : 2.) * value(lo + i * step);
+         sum += part * step / 3.;
+         lo = end;
+      }
+      return sum;
+   };
+
+   for (double skew : {0., -1.e-12, 0.002, -0.2, 0.25}) {
+      xi.setVal(skew);
+      for (double tail : {0., -0.25, 0.001, 1.e-10}) {
+         rhoR.setVal(tail);
+         // Nearby peaks that produced a discontinuous numerical normalization.
+         for (double m : {5.351091845659452, 5.347250711924288}) {
+            peak.setVal(m);
+            EXPECT_NEAR(full->getVal(), reference(1., 20.), 2.e-10);
+         }
+         for (double start : {1., 4., 5., 8.}) {
+            x.setRange("part", start, start + 1.);
+            std::unique_ptr<RooAbsReal> part{pdf.createIntegral(obs, RooFit::Range("part"))};
+            const double expected = reference(start, start + 1.);
+            EXPECT_NEAR(part->getVal(), expected, 1.e-10 * expected);
+         }
+      }
+   }
+   RooFormulaVar movingPeak{"movingPeak", "0.5*@0", RooArgList{x}};
+   RooBukinPdf dependent{"dependent", "", x, movingPeak, width, xi, rhoL, rhoR};
+   analytical.removeAll();
+   EXPECT_EQ(dependent.getAnalyticalIntegral(obs, analytical), 0);
+}
+
+TEST(RooBukinPdf, TailCutoff)
+{
+   RooRealVar x{"x", "", -1000., 1000.};
+   RooRealVar peak{"peak", "", 0.};
+   RooRealVar width{"width", "", 1.};
+   RooRealVar xi{"xi", "", 0.};
+   RooRealVar rhoL{"rhoL", "", -0.1};
+   RooRealVar rhoR{"rhoR", "", 0.002};
+   RooBukinPdf pdf{"pdf", "", x, peak, width, xi, rhoL, rhoR};
+   const double h = std::sqrt(2. * std::log(2.));
+   x.setRange("gap", 121. * h, 501. * h);
+   x.setRange("rising", 701. * h, 801. * h);
+   x.setRange("above", 801. * h, 820. * h);
+   EXPECT_EQ(pdf.analyticalIntegral(1, "gap"), 0.);
+   EXPECT_EQ(pdf.analyticalIntegral(1, "above"), 0.);
+   // Independent quadrature of h*exp(0.002*t^2 - (1+2*t)*log(2))
+   // from t=700 up to the positive root of exponent=100.
+   EXPECT_NEAR(pdf.analyticalIntegral(1, "rising") / 1.91930592311109e43, 1., 1.e-10);
 }
