@@ -6,6 +6,7 @@
 #include <Minuit2/FumiliFCNBase.h>
 #include <Minuit2/FumiliMinimizer.h>
 #include <Minuit2/MnHesse.h>
+#include <Minuit2/MnFunctionCross.h>
 #include <Minuit2/MnMigrad.h>
 #include <Minuit2/MnParameterTransformation.h>
 #include <Minuit2/MnScan.h>
@@ -36,6 +37,96 @@
 #include <limits>
 #include <random>
 #include <vector>
+
+TEST(Minuit2, ProfileCrossingState)
+{
+   using namespace ROOT::Minuit2;
+   struct Profile final : FCNBase {
+      double Up() const override { return 1.; }
+      double operator()(const std::vector<double> &p) const override
+      {
+         const double x = p[0];
+         const double dy = p[1] - 2 * x;
+         return 0.5 * x * x * (1 + x * x) + dy * dy;
+      }
+   } fcn;
+   MnUserParameterState state;
+   state.Add("x", 0., 1.);
+   state.Add("y", 0., 1.);
+   state.Fix(0);
+   const MnStrategy strategy(1);
+   const MnFunctionCross scan(fcn, state, 0., strategy);
+   const std::vector<unsigned int> par{0};
+   for (double step : {0.999, 0.9, 0.3, 2., -0.3, -2.}) {
+      SCOPED_TRACE(step);
+      const std::vector<double> direction{step};
+      const auto cross = scan(par, direction, direction, 0.01, 1000);
+      ASSERT_TRUE(cross.IsValid());
+      const double x = step + cross.Value() * step;
+      EXPECT_DOUBLE_EQ(cross.State().Value(0), x);
+      EXPECT_NEAR(x, std::copysign(1., step), 0.004);
+      EXPECT_NEAR(cross.State().Value(1), 2 * x, 1.e-5);
+      EXPECT_NEAR(cross.State().Fval(), fcn.Up(), 0.01);
+   }
+}
+
+TEST(Minuit2, ContourCrossingState)
+{
+   using namespace ROOT::Minuit2;
+   struct Bowl final : FCNBase {
+      double Up() const override { return 1.; }
+      double operator()(const std::vector<double> &p) const override
+      {
+         const double dz = p[2] - p[0] + p[1];
+         return p[0] * p[0] + p[1] * p[1] + dz * dz;
+      }
+   } fcn;
+   MnUserParameterState state;
+   state.Add("x", 0., 1.);
+   state.Add("y", 0., 1.);
+   state.Add("z", 0., 1.);
+   state.Fix(0);
+   state.Fix(1);
+   const MnStrategy strategy(1);
+   const MnFunctionCross scan(fcn, state, 0., strategy);
+   const std::vector<unsigned int> par{0, 1};
+   const std::vector<double> mid{0.2, 0.2}, direction{0.4, -0.4};
+   const auto cross = scan(par, mid, direction, 0.01, 1000);
+   ASSERT_TRUE(cross.IsValid());
+   EXPECT_NEAR(cross.Value(), std::sqrt(0.92 / 0.32), 0.01);
+   for (unsigned int i : par)
+      EXPECT_DOUBLE_EQ(cross.State().Value(i), mid[i] + cross.Value() * direction[i]);
+   EXPECT_NEAR(cross.State().Value(2), 0.8 * cross.Value(), 1.e-5);
+   EXPECT_NEAR(cross.State().Fval(), fcn.Up(), 0.01);
+}
+
+TEST(Minuit2, UnrepresentableProfileCrossing)
+{
+   using namespace ROOT::Minuit2;
+   struct Jump final : FCNBase {
+      mutable std::vector<double> probes;
+      double Up() const override { return 1.; }
+      double operator()(const std::vector<double> &p) const override
+      {
+         if (probes.empty() || probes.back() != p[0])
+            probes.push_back(p[0]);
+         return (p[0] > 1.e16 ? 2. : 0.) + p[1] * p[1];
+      }
+   } fcn;
+   MnUserParameterState state;
+   state.Add("x", 1.e16, 2.);
+   state.Add("y", 0., 1.);
+   state.Fix(0);
+   const MnStrategy strategy(1);
+   const MnFunctionCross scan(fcn, state, 0., strategy);
+   const std::vector<unsigned int> par{0};
+   const std::vector<double> mid{1.e16}, direction{2.};
+   const auto cross = scan(par, mid, direction, 0.01, 1000);
+   EXPECT_FALSE(cross.IsValid());
+   EXPECT_FALSE(cross.AtLimit());
+   EXPECT_FALSE(cross.AtMaxFcn());
+   EXPECT_EQ(fcn.probes, (std::vector<double>{1.e16, 1.e16 + 2.}));
+}
 
 class QuadraticFCNBase : public ROOT::Minuit2::FCNBase {
 public:
