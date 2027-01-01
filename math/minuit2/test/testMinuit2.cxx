@@ -100,6 +100,70 @@ TEST(Minuit2, ContourCrossingState)
    EXPECT_NEAR(cross.State().Fval(), fcn.Up(), 0.01);
 }
 
+TEST(Minuit2, ReprofileOuterEndpoint)
+{
+   using namespace ROOT::Minuit2;
+   struct TwoWells final : FCNBase {
+      double Up() const override { return 1.; }
+      double operator()(const std::vector<double> &p) const override
+      {
+         // The exact profile is x^2 at y = 0. Near |x| = 0.9 there is
+         // also a local minimum near y = 2, above the target.
+         const double x = p[0], y = p[1];
+         const double d = x * x - 0.81;
+         return x * x + y * y * ((y - 2.) * (y - 2.) + 0.1 + 100. * d * d);
+      }
+   } fcn;
+   const MnStrategy strategy(1);
+   const std::vector<unsigned int> par{0};
+   for (double step : {-0.9, 0.9}) {
+      SCOPED_TRACE(step);
+      const std::vector<double> direction{step};
+      MnUserParameterState state;
+      state.Add("x", 0., 1.);
+      state.Add("y", 2., 0.1);
+      state.Fix(0);
+      const MnFunctionCross scan(fcn, state, 0., strategy);
+      const auto cross = scan(par, direction, direction, 0.01, 1000);
+      ASSERT_TRUE(cross.IsValid());
+      EXPECT_NEAR(cross.State().Value(0), std::copysign(1., step), 0.006);
+      EXPECT_NEAR(cross.State().Value(1), 0., 0.001);
+      EXPECT_NEAR(cross.State().Fval(), fcn.Up(), 0.01);
+      EXPECT_DOUBLE_EQ(cross.State().Value(0), step + cross.Value() * step);
+
+      state.SetLimits(0, -0.95, 0.95);
+      const MnFunctionCross bounded(fcn, state, 0., strategy);
+      const auto limited = bounded(par, direction, direction, 0.01, 1000);
+      EXPECT_TRUE(limited.AtLimit());
+      EXPECT_NEAR(limited.State().Value(0), std::copysign(0.95, step), 1.e-12);
+      EXPECT_NEAR(limited.State().Fval(), 0.95 * 0.95, 1.e-5);
+   }
+}
+
+TEST(Minuit2, DiscontinuousProfileHasNoCrossing)
+{
+   using namespace ROOT::Minuit2;
+   struct Jump final : FCNBase {
+      double Up() const override { return 1.; }
+      double operator()(const std::vector<double> &p) const override
+      {
+         return (p[0] >= 1. ? 2. : 0.) + p[1] * p[1];
+      }
+   } fcn;
+   MnUserParameterState state;
+   state.Add("x", 0., 1.);
+   state.Add("y", 0., 1.);
+   state.Fix(0);
+   const MnStrategy strategy(1);
+   const MnFunctionCross scan(fcn, state, 0., strategy);
+   const std::vector<unsigned int> par{0};
+   const std::vector<double> direction{1.};
+   const auto cross = scan(par, direction, direction, 0.01, 1000);
+   EXPECT_FALSE(cross.IsValid());
+   EXPECT_FALSE(cross.AtLimit());
+   EXPECT_FALSE(cross.AtMaxFcn());
+}
+
 TEST(Minuit2, UnrepresentableProfileCrossing)
 {
    using namespace ROOT::Minuit2;

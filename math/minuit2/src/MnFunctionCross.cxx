@@ -60,6 +60,7 @@ MnCross MnFunctionCross::operator()(std::span<const unsigned int> par, std::span
    struct Point {
       double a;
       double residual;
+      bool rechecked = false;
    };
    std::optional<Point> below, above;
    MnMigrad migrad(fFCN, fState, fStrategy.NextLower());
@@ -89,7 +90,16 @@ MnCross MnFunctionCross::operator()(std::span<const unsigned int> par, std::span
 
       auto &endpoint = residual < 0. ? below : above;
       const auto previous = endpoint;
-      endpoint = Point{a, residual};
+      if (above && a == above->a) {
+         if (residual < 0.) {
+            above.reset(); // Resume extrapolation from the two inner points.
+            below = Point{a, residual};
+         } else {
+            above->residual = std::min(above->residual, residual);
+         }
+      } else {
+         endpoint = Point{a, residual};
+      }
       // Check both tolerances at the evaluated point, not at a prediction
       // for which we have no corresponding nuisance-parameter state.
       const double aTolerance = tolerance * std::max(1., std::abs(a));
@@ -106,6 +116,14 @@ MnCross MnFunctionCross::operator()(std::span<const unsigned int> par, std::span
          const double fraction = -below->residual / (above->residual - below->residual);
          if (converged(below->a + width * fraction))
             return MnCross(a, minimum.UserState(), nfcn);
+         // A narrow bracket with a large FCN gap can straddle two different
+         // nuisance minima. Continue the inner solution to the outer point
+         // once before refining further. Count this as a normal scan step.
+         if (residual < -fTolerance && width < aTolerance && !above->rechecked) {
+            above->rechecked = true;
+            a = above->a;
+            continue;
+         }
          // Discard at least a quarter of the bracket on each iteration.
          next = below->a + width * std::clamp(fraction, 0.25, 0.75);
          auto interior = [&](double t) {
