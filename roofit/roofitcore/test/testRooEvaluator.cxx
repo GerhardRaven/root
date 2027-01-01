@@ -9,6 +9,7 @@
 #include <RooDecay.h>
 #include <RooFit/Detail/NormalizationHelpers.h>
 #include <RooFit/Evaluator.h>
+#include <RooFitImplHelpers.h>
 #include <RooFormulaVar.h>
 #include <RooGaussModel.h>
 #include <RooGaussian.h>
@@ -38,6 +39,56 @@ struct CountingProduct : RooProduct {
 };
 
 } // namespace
+
+TEST(RooEvaluator, ScalarCacheAfterADirty)
+{
+   // The final parameter change need not be followed by another evaluation
+   // inside the guard. The first scalar read must already see that change.
+   enum class Read { None, Scalar, Batch };
+   for (auto read : {Read::None, Read::Scalar, Read::Batch}) {
+      SCOPED_TRACE(static_cast<int>(read));
+      RooRealVar p{"p", "", 1., 0., 5.};
+      RooFormulaVar twice{"twice", "2*@0", {p}};
+      RooFormulaVar client{"client", "@0+1", {twice}};
+      RooFit::Evaluator evaluator{twice};
+      ASSERT_DOUBLE_EQ(client.getVal(), 3.);
+      {
+         auto guard = evaluator.setOperModes(RooAbsArg::ADirty);
+         p.setVal(2.);
+         if (read == Read::Scalar)
+            EXPECT_DOUBLE_EQ(twice.getVal(), 4.);
+         if (read == Read::Batch)
+            EXPECT_DOUBLE_EQ(evaluator.run()[0], 4.);
+         p.setVal(3.);
+      }
+      // This client is outside the evaluator. Read it before warming twice.
+      EXPECT_DOUBLE_EQ(client.getVal(), 7.);
+      EXPECT_DOUBLE_EQ(twice.getVal(), 6.);
+      EXPECT_DOUBLE_EQ(evaluator.run()[0], 6.);
+      p.setVal(4.);
+      EXPECT_DOUBLE_EQ(client.getVal(), 9.);
+   }
+}
+
+TEST(RooEvaluator, NonRecursiveADirty)
+{
+   RooRealVar p{"p", "", 1., 0., 5.};
+   RooFormulaVar twice{"twice", "2*@0", {p}};
+   RooFormulaVar client{"client", "@0+1", {twice}};
+   RooFormulaVar result{"result", "2*@0", {client}};
+   ASSERT_DOUBLE_EQ(result.getVal(), 6.);
+   // An intermediate dirty flag does not imply all its clients are dirty.
+   p.setVal(2.);
+   ASSERT_TRUE(result.isValueDirtyAndClear());
+   ASSERT_TRUE(client.isValueDirty());
+   twice.setOperMode(RooAbsArg::ADirty, false);
+   ASSERT_EQ(client.operMode(), RooAbsArg::Auto);
+   p.setVal(3.);
+   twice.setOperMode(RooAbsArg::Auto);
+   EXPECT_DOUBLE_EQ(result.getVal(), 14.);
+   EXPECT_FALSE(client.isValueDirty());
+   EXPECT_FALSE(twice.isValueDirty());
+}
 
 TEST(RooEvaluator, NestedIntegralCacheCoordinates)
 {

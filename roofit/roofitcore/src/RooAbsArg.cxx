@@ -1634,9 +1634,9 @@ void RooAbsArg::optimizeCacheMode(const RooArgSet &observables, RooArgSet &optim
    }
 }
 
-/// Change cache operation mode to given mode. If recurseAdirty
-/// is true, then a mode change to AlwaysDirty will automatically
-/// be propagated recursively to all client nodes
+/// Change cache operation mode. By default, entering ADirty also puts
+/// value clients in ADirty, and returning to Auto invalidates their values.
+/// With recurseADirty=false, the caller manages the clients separately.
 
 void RooAbsArg::setOperMode(OperMode mode, bool recurseADirty)
 {
@@ -1644,7 +1644,17 @@ void RooAbsArg::setOperMode(OperMode mode, bool recurseADirty)
    if (mode == _operMode)
       return;
 
+   const bool resumeTracking = _operMode == ADirty && mode == Auto;
    _operMode = mode;
+   // ADirty suppresses change notifications. Even an unevaluated node can
+   // have a stale scalar cache. Evaluator restores all value clients itself,
+   // so its non-recursive calls only need to invalidate the local cache.
+   if (resumeTracking) {
+      _valueDirty = true;
+      if (recurseADirty) {
+         setValueDirty();
+      }
+   }
    _fast = ((mode == AClean) || dynamic_cast<RooRealVar *>(this) || dynamic_cast<RooConstVar *>(this));
    for (Int_t i = 0; i < numCaches(); i++) {
       getCache(i)->operModeHook();
