@@ -305,7 +305,10 @@ MinimumState ComputeNumerical(const MnFcn &mfcn, const MinimumState &st, const M
          // see if converged
          if (std::fabs((d - dlast) / d) < strat.HessianStepTolerance())
             break;
-         if (std::fabs((g2(i) - g2bfor) / g2(i)) < strat.HessianG2Tolerance())
+         // Agreement with the previous curvature can be accidental at a
+         // tiny inherited gradient step, especially after changing weights.
+         // Keep growing towards the target sagitta before trusting G2.
+         if (d <= dlast && std::fabs((g2(i) - g2bfor) / g2(i)) < strat.HessianG2Tolerance())
             break;
          d = std::min(d, 10. * dlast);
          d = std::max(d, 0.1 * dlast);

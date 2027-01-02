@@ -1255,6 +1255,50 @@ TEST(Minuit2, HesseOffsetAfterMigrad)
    EXPECT_NEAR(minimum.UserState().Error(0), 1., 1.e-4);
 }
 
+TEST(Minuit2, HesseAfterWeightChange)
+{
+   using namespace ROOT::Minuit2;
+   struct Quadratic : FCNBase {
+      bool reweighted = false;
+      double Up() const override { return 0.5; }
+      double operator()(const std::vector<double> &p) const override
+      {
+         const double x = p[0], y = p[1];
+         const double f = 0.5 * (x * x + y * y);
+         if (!reweighted)
+            return f;
+         // Subtracting a constant after summing the FCN cannot recover lost bits.
+         return (32768. + (1.03 * f + 0.3 * x * y)) - 32768.;
+      }
+   } fcn;
+
+   MnUserParameters params;
+   params.Add("x", 0., 1.);
+   params.Add("y", 0., 1.);
+   auto fitted = MnMigrad{fcn, params}();
+   ASSERT_TRUE(fitted.IsValid());
+   // Reproduce a small inherited gradient step without depending on MIGRAD's
+   // trajectory. At this step the reweighted diagonal rounds to the old G2.
+   const auto &state = fitted.State();
+   auto steps = state.Gradient().Gstep();
+   steps(0) = steps(1) = 0x1p-17;
+   FunctionGradient gradient{state.Gradient().Grad(), state.Gradient().G2(), steps};
+   MinimumState warm{state.Parameters(), state.Error(), gradient, state.Edm(), state.NFcn()};
+   fcn.reweighted = true;
+   for (unsigned int strategy : {1u, 2u}) {
+      SCOPED_TRACE(strategy);
+      FunctionMinimum minimum{fitted.Seed(), fcn.Up()};
+      minimum.AddKeepingStatus(warm);
+      MnHesse{strategy}(fcn, minimum);
+      ASSERT_TRUE(minimum.HasAccurateCovar());
+      const auto &cov = minimum.UserState().Covariance();
+      const double det = 1.03 * 1.03 - 0.3 * 0.3;
+      EXPECT_NEAR(det * cov(0, 0), 1.03, 1.e-3);
+      EXPECT_NEAR(det * cov(1, 1), 1.03, 1.e-3);
+      EXPECT_NEAR(det * cov(0, 1), -0.3, 1.e-3);
+   }
+}
+
 TEST(Minuit2, HessianStepWithFixedLimitedParameter)
 {
    using namespace ROOT::Minuit2;
