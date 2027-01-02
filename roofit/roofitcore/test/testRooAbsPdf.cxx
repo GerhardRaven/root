@@ -41,6 +41,108 @@
 
 using FitTest = RooFitEvalBackendTest;
 
+TEST_P(FitTest, SumW2PhysicalCurvature)
+{
+   using namespace RooFit;
+   RooRealVar x{"x", "", -100., 100.};
+   RooRealVar w{"w", "", 0., 10.};
+   RooArgSet obs{x, w};
+   RooDataSet data{"data", "", obs, WeightVar(w)};
+   constexpr int repeats = 50;
+   for (int i = 0; i < repeats; ++i) {
+      x.setVal(0.);
+      data.add(obs, 1.);
+      x.setVal(2.);
+      data.add(obs, 2.);
+   }
+   constexpr double mu = 4. / 3.;
+   RooRealVar mean{"mean", "", mu, 0., 2.};
+   RooRealVar sigma{"sigma", "", 1., 0.2, 4.};
+   sigma.setConstant(true);
+   RooGaussian pdf{"pdf", "", x, mean, sigma};
+   auto fit = [&](bool correct) {
+      mean.setVal(mu);
+      mean.setError(0.1);
+      return std::unique_ptr<RooFitResult>{pdf.fitTo(data, SumW2Error(correct), Save(), Offset(true), Strategy(2),
+                                                     Minimizer("Minuit2", "migrad"), PrintLevel(-1), _evalBackend)};
+   };
+   // H = 3 and H(w^2) = 5 per pair, independent of the inactive limits.
+   auto check = [&] {
+      auto ordinary = fit(false);
+      auto result = fit(true);
+      ASSERT_EQ(ordinary->covQual(), 3);
+      ASSERT_EQ(result->covQual(), 3);
+      EXPECT_NEAR(mean.getVal(), mu, 1.e-5);
+      // Divide out the measured V twice to isolate the correction from
+      // ordinary HESSE rounding, which can itself depend on the limits.
+      const double v = ordinary->covarianceMatrix()(0, 0);
+      EXPECT_NEAR(result->covarianceMatrix()(0, 0) / (v * v * repeats), 5., 1.e-5);
+   };
+   for (double upper : {2., 4., 8. / 3., 1.334}) {
+      mean.setMax(upper);
+      check();
+   }
+
+   mean.removeMax();
+   check();
+   mean.setMax(8. / 3.);
+
+   // Float the width too. Per pair H = diag(3,6)/s^2 and the
+   // squared-weight Hessian has diagonal (5,7)/s^2 and mixed entry 8/(3 s^3).
+   const double s = std::sqrt(8. / 9.);
+   sigma.setVal(s);
+   sigma.setConstant(false);
+   auto result = fit(true);
+   ASSERT_EQ(result->covQual(), 3);
+   auto const &cov = result->covarianceMatrix();
+   EXPECT_NEAR(repeats * cov(0, 0), 5. * s * s / 9., 5.e-4);
+   EXPECT_NEAR(repeats * cov(1, 1), 7. * s * s / 36., 5.e-4);
+   EXPECT_NEAR(repeats * cov(0, 1), 4. * s / 27., 5.e-4);
+}
+
+TEST_P(FitTest, SumW2UnitWeights)
+{
+   using namespace RooFit;
+   RooRealVar x{"x", "", -100., 100.};
+   RooRealVar w{"w", "", 0., 10.};
+   RooDataSet data{"data", "", {x, w}, WeightVar(w)};
+   for (int i = 0; i < 100; ++i) {
+      x.setVal(i % 2);
+      data.add(x, 1.);
+   }
+   RooRealVar mean{"mean", "", 0.5};
+   mean.setConstant(false);
+   RooGaussian pdf{"pdf", "", x, mean, 1.};
+   auto result = pdf.fitTo(data, SumW2Error(true), Save(), PrintLevel(-1), _evalBackend);
+   ASSERT_EQ(result->covQual(), 3);
+   EXPECT_NEAR(mean.getError(), 0.1, 1.e-5);
+}
+
+TEST_P(FitTest, SumW2NegativeCurvature)
+{
+   using namespace RooFit;
+   RooRealVar x{"x", "", -100., 100.};
+   RooRealVar w{"w", "", 0., 10.};
+   RooArgSet obs{x, w};
+   RooDataSet data{"data", "", obs, WeightVar(w)};
+   for (int i = 0; i < 50; ++i) {
+      x.setVal(0.);
+      data.add(obs, 5.);
+      x.setVal(std::sqrt(6.));
+      data.add(obs, 1.);
+   }
+   // At sigma = 1 the ordinary curvature is 12 per pair but the
+   // squared-weight curvature is -8. The limit transformation hides this.
+   RooRealVar sigma{"sigma", "", 1., 0.5, 5.};
+   RooGaussian pdf{"pdf", "", x, 0., sigma};
+   RooHelpers::HijackMessageStream errors(ERROR, Fitting);
+   auto result = pdf.fitTo(data, SumW2Error(true), Save(), Offset(true), Strategy(2), Minimizer("Minuit2", "migrad"),
+                           PrintLevel(-1), _evalBackend);
+   EXPECT_EQ(result->covQual(), -1);
+   EXPECT_NEAR(sigma.getVal(), 1., 1.e-5);
+   EXPECT_NEAR(50 * result->covarianceMatrix()(0, 0), 1. / 12., 5.e-4);
+}
+
 // ROOT-10668: Asympt. correct errors don't work when title and name differ
 TEST_P(FitTest, AsymptoticallyCorrectErrors)
 {

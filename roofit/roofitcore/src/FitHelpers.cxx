@@ -50,6 +50,7 @@
 #endif
 
 #include <algorithm>
+#include <limits>
 #include <optional>
 #include <sstream>
 #include <unordered_map>
@@ -212,54 +213,106 @@ int calcAsymptoticCorrectedCovariance(RooAbsReal &pdf, RooMinimizer &minimizer, 
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Apply correction to errors and covariance matrix. This uses two covariance
-/// matrices, one with the weights, the other with squared weights, to obtain
-/// the correct errors for weighted likelihood fits.
-/// Applies the calculated covaraince matrix to the RooMinimizer and returns
-/// the quality of the covariance matrix.
-/// See also the documentation of RooAbsPdf::fitTo(), where this function is used.
-/// \param[in] minimizer The RooMinimizer to get the fit result from. The state
-///            of the minimizer will be altered by this function: the covariance
-///            matrix caltulated here will be applied to it via
-///            RooMinimizer::applyCovarianceMatrix().
-/// \param[in] nll The NLL object that was used for the fit.
-int calcSumW2CorrectedCovariance(RooAbsReal const &pdf, RooMinimizer &minimizer, RooAbsReal &nll)
+/// Evaluate the squared-weight Hessian in the physical fit coordinates.
+/// The ordinary optimum is not stationary for the squared weights. For a
+/// bounded parameter x(t), HESSE in internal coordinates therefore includes
+/// f'(x) x''(t), which cannot be removed by a covariance transformation.
+bool squaredWeightHessian(RooAbsReal &nll, RooFitResult const &fit, TMatrixDSym &hessian)
 {
-   // Calculated corrected errors for weighted likelihood fits
-   std::unique_ptr<RooFitResult> rw{minimizer.save()};
-   nll.applyWeightSquared(true);
-   oocoutI(&pdf, Fitting) << "RooAbsPdf::fitTo(" << pdf.GetName()
-                          << ") Calculating sum-of-weights-squared correction matrix for covariance matrix\n";
-   minimizer.hesse();
-   std::unique_ptr<RooFitResult> rw2{minimizer.save()};
-   nll.applyWeightSquared(false);
-
-   // Apply correction matrix
-   const TMatrixDSym &matV = rw->covarianceMatrix();
-   TMatrixDSym matC = rw2->covarianceMatrix();
-   ROOT::Math::CholeskyDecompGenDim<double> decomp(matC.GetNrows(), matC);
-   if (!decomp) {
-      oocoutE(&pdf, Fitting) << "RooAbsPdf::fitTo(" << pdf.GetName()
-                             << ") ERROR: Cannot apply sum-of-weights correction to covariance matrix: correction "
-                                "matrix calculated with weight-squared is singular\n";
-      return -1;
+   RooArgSet params;
+   nll.getParameters(nullptr, params, false);
+   struct Axis {
+      RooRealVar &var;
+      double center;
+      double step;
+      void move(int direction) const { var.setVal(center + direction * step); }
+   };
+   std::vector<Axis> axes;
+   const int n = hessian.GetNrows();
+   for (int i = 0; i < n; ++i) {
+      auto *var = dynamic_cast<RooRealVar *>(params.find(*fit.floatParsFinal().at(i)));
+      if (!var)
+         return false;
+      const double x = var->getVal();
+      // Scale the central stencil to the ordinary uncertainty, staying inside
+      // both limits. Don't infer a two-sided curvature at an active bound.
+      const double sigma = std::sqrt(fit.covarianceMatrix()(i, i));
+      const double h = std::min({0.01 * sigma, 0.5 * (x - var->getMin()), 0.5 * (var->getMax() - x)});
+      if (!(h > 0) || !std::isfinite(h) || x + h == x || x - h == x)
+         return false;
+      axes.push_back({*var, x, h});
    }
 
-   // replace C by its inverse
-   decomp.Invert(matC);
-   // the class lies about the matrix being symmetric, so fill in the
-   // part above the diagonal
-   for (int i = 0; i < matC.GetNrows(); ++i) {
+   struct Restore {
+      RooAbsReal &nll;
+      std::vector<Axis> const &axes;
+      ~Restore()
+      {
+         nll.applyWeightSquared(false);
+         for (auto const &axis : axes)
+            axis.move(0);
+      }
+   } restore{nll, axes};
+   nll.applyWeightSquared(true);
+   // Changing the weight mode alone need not invalidate cached channel values.
+   for (auto const &axis : axes)
+      axis.move(1);
+   nll.getVal();
+   for (auto const &axis : axes)
+      axis.move(0);
+   const double center = nll.getVal();
+   // Reject unresolved differences rather than interpreting roundoff from
+   // a bound-limited step as positive curvature.
+   const double noise = 32 * std::numeric_limits<double>::epsilon() * std::abs(center);
+   for (int i = 0; i < n; ++i) {
+      auto const &a = axes[i];
+      a.move(1);
+      const double plus = nll.getVal() - center;
+      a.move(-1);
+      const double minus = nll.getVal() - center;
+      a.move(0);
+      if (!(plus + minus > noise))
+         return false;
+      hessian(i, i) = (plus + minus) / (a.step * a.step);
+      if (!(hessian(i, i) > 0) || !std::isfinite(hessian(i, i)))
+         return false;
       for (int j = 0; j < i; ++j) {
-         matC(j, i) = matC(i, j);
+         auto const &b = axes[j];
+         auto difference = [&](int direction) {
+            a.move(direction);
+            b.move(1);
+            const double high = nll.getVal();
+            b.move(-1);
+            return high - nll.getVal();
+         };
+         const double high = difference(1);
+         const double low = difference(-1);
+         a.move(0);
+         b.move(0);
+         hessian(i, j) = hessian(j, i) = (high - low) / (4 * a.step * b.step);
+         if (!std::isfinite(hessian(i, j)))
+            return false;
       }
    }
-   matC.Similarity(matV);
-   // C now contains V C^-1 V
-   // Propagate corrected errors to parameters objects
-   minimizer.applyCovarianceMatrix(matC);
+   return true;
+}
 
-   return std::min(rw->covQual(), rw2->covQual());
+/// Apply V H(w^2) V without inverting the squared-weight curvature twice.
+int calcSumW2CorrectedCovariance(RooAbsReal const &pdf, RooMinimizer &minimizer, RooAbsReal &nll)
+{
+   std::unique_ptr<RooFitResult> fit{minimizer.save()};
+   auto const &cov = fit->covarianceMatrix();
+   TMatrixDSym correction(cov.GetNrows());
+   if (!squaredWeightHessian(nll, *fit, correction) ||
+       !ROOT::Math::CholeskyDecompGenDim<double>(correction.GetNrows(), correction)) {
+      oocoutE(&pdf, Fitting) << "RooAbsPdf::fitTo(" << pdf.GetName()
+                             << ") Cannot determine a positive definite squared-weight Hessian; "
+                                "keeping the uncorrected covariance matrix.\n";
+      return -1;
+   }
+   correction.Similarity(cov);
+   minimizer.applyCovarianceMatrix(correction);
+   return fit->covQual();
 }
 
 /// Configuration struct for RooAbsPdf::minimizeNLL with all the default values

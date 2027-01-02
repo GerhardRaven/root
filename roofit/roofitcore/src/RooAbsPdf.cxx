@@ -964,11 +964,10 @@ std::unique_ptr<RooAbsReal> RooAbsPdf::createNLLImpl(RooAbsData &data, const Roo
  *                                                              `strength` controls the magnitude of the penalty term. Leaving out this argument defaults to 10. Switch off with `strength = 0.`.
  *
  * <tr><td> `SumW2Error(bool flag)`         <td>  Apply correction to errors and covariance matrix.
- *       This uses two covariance matrices, one with the weights, the other with squared weights,
- *       to obtain the correct errors for weighted likelihood fits. If this option is activated, the
- *       corrected covariance matrix is calculated as \f$ V_\mathrm{corr} = V C^{-1} V \f$, where \f$ V \f$ is the original
- *       covariance matrix and \f$ C \f$ is the inverse of the covariance matrix calculated using the
- *       squared weights. This allows to switch between two interpretations of errors:
+ *       The corrected covariance matrix is \f$ V_\mathrm{corr} = V H_{w^2} V \f$, where \f$ V \f$ is the original
+ *       covariance matrix and \f$ H_{w^2} \f$ is the Hessian of the negative log-likelihood with squared weights,
+ *       evaluated in the physical parameters at the original fit point, without refitting.
+ *       This allows switching between two interpretations of errors:
  *       <table>
  *       <tr><th> SumW2Error <th> Interpretation
  *       <tr><td> true       <td> The errors reflect the uncertainty of the Monte Carlo simulation.
@@ -983,9 +982,9 @@ std::unique_ptr<RooAbsReal> RooAbsPdf::createNLLImpl(RooAbsData &data, const Roo
  *                                **Example** (Data as above):
  *                                The errors are as big as if one fitted to 100 events.
  *       </table>
- *       \note If the `SumW2Error` correction is enabled, the covariance matrix quality stored in the RooFitResult
- *             object will be the minimum of the original covariance matrix quality and the quality of the covariance
- *             matrix calculated with the squared weights.
+ *       \note A successful correction retains the original covariance quality. If a positive definite
+ *             squared-weight Hessian cannot be determined, the original covariance is retained and
+ *             RooFitResult::covQual() returns -1.
  * <tr><td> `AsymptoticError()`               <td> Use the asymptotically correct approach to estimate errors in the presence of weights.
  *                                                 This is slower but more accurate than `SumW2Error`. See also https://arxiv.org/abs/1911.01303).
                                                    This option even correctly implements the case of extended likelihood fits
